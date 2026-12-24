@@ -55,6 +55,9 @@ def analyze_and_classify(gemini_file, filename: str) -> dict:
         )
     )
     result = json.loads(response.text)
+    # Gemini가 리스트([{...}, {...}])로 반환하면 첫 번째 항목만 꺼내어 딕셔너리로 변환
+    if isinstance(result, list):
+        result = result[0] if len(result) > 0 else {}
     result["filename"] = filename
     return result
 
