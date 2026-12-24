@@ -47,7 +47,7 @@ def analyze_and_classify(gemini_file, filename: str) -> dict:
     }
     """
     response = client.models.generate_content(
-        model="gemini-2.5-flash",
+        model="gemini-3.5-flash-lite",
         contents=[gemini_file, prompt],
         config=types.GenerateContentConfig(
             response_mime_type="application/json",
@@ -86,7 +86,7 @@ def synthesize_master_note(category: str, items: list) -> str:
     """
 
     response = client.models.generate_content(
-        model="gemini-2.5-flash",
+        model="gemini-3.5-flash-lite",
         contents=prompt,
         config=types.GenerateContentConfig(
             system_instruction=system_instruction,
