@@ -20,7 +20,7 @@ st.markdown(
     """
     <style>
     .block-container {
-        padding-top: 1.8rem;
+        padding-top: 3.8rem;
         padding-bottom: 3rem;
         max-width: 1320px;
     }
@@ -53,7 +53,7 @@ st.markdown(
         color: #111827;
         font-size: 0.8rem;
         font-weight: 600;
-        margin-top: 10px;
+        margin-top: 4px;
     }
 
     .stTabs [data-baseweb="tab-list"] {
@@ -192,6 +192,7 @@ with head_left:
 
 correct_pw = st.secrets.get("APP_PASSWORD", "")
 with head_right:
+    st.markdown("<div style='height: 18px;'></div>", unsafe_allow_html=True)
     if st.session_state.get("authenticated", False):
         st.markdown('<div style="text-align:right;"><span class="auth-badge">인증 완료</span></div>', unsafe_allow_html=True)
         is_authed = True
@@ -212,13 +213,13 @@ if not correct_pw or not is_authed:
     st.info("우측 상단에 엑세스 코드를 입력해 주세요.")
     st.stop()
 
-# API 및 GitHub 연결
+# ---------------- API 및 GitHub 연결 ----------------
 client = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
 gh = Github(st.secrets["GITHUB_TOKEN"])
 repo = gh.get_repo(st.secrets["GITHUB_REPO"])
 NOTES_FOLDER = "master_notes"
 TRASH_FOLDER = ".trash"
-MEMO_PATH = "memo.md"
+MEMOS_JSON_PATH = "memos.json"
 TRASH_RETENTION_DAYS = 7
 
 STANDARD_CATEGORIES = [
@@ -233,7 +234,7 @@ STANDARD_CATEGORIES = [
     "09_마감_특수",
 ]
 
-# ---------------- 헬퍼 함수 ----------------
+# ---------------- 공통 헬퍼 함수 ----------------
 def call_gemini_with_retry(contents, config, model="gemini-3.5-flash-lite", max_retries=4):
     for attempt in range(max_retries):
         try:
@@ -285,6 +286,14 @@ def list_saved_notes():
     _walk(NOTES_FOLDER)
     return sorted(results, key=lambda x: x.path)
 
+def parse_level(path: str):
+    parts = path.replace(f"{NOTES_FOLDER}/", "").split("/")
+    if len(parts) >= 3:
+        return parts[0], parts[1], parts[2].replace(".md", "")
+    elif len(parts) == 2:
+        return parts[0], "기타", parts[1].replace(".md", "")
+    return "기존노트", "기타", parts[0].replace(".md", "")
+
 # ---------------- 휴지통(7일 보관 · 자동 영구 삭제 · 복구) ----------------
 def encode_trash_name(orig_path: str) -> str:
     date_str = datetime.now().strftime("%Y%m%d")
@@ -334,34 +343,128 @@ def restore_from_trash(trash_file):
     repo.delete_file(trash_file.path, f"Removed from trash after restore: {trash_file.name}", trash_file.sha)
     return orig_path
 
+# ---------------- 팝업 다이얼로그 (목차 이동 확인 / 메모 삭제 확인) ----------------
+@st.dialog("이동 확인")
+def confirm_move_dialog(target_label: str, major: str, mid: str = None, note_path: str = None):
+    st.markdown(f"**{target_label}** 분류로 이동하시겠습니까?")
+    st.caption("팝업 바깥을 클릭하거나 'No'를 누르면 취소되고 목록으로 돌아갑니다.")
+    st.markdown("")
+    c_yes, c_no = st.columns(2)
+    with c_yes:
+        if st.button("Yes (이동)", type="primary", use_container_width=True):
+            st.session_state["sel_major"] = major
+            if mid:
+                st.session_state["sel_mid"] = mid
+            if note_path:
+                st.session_state["selected_note_path"] = note_path
+                st.session_state["edit_mode"] = False
+            st.session_state["confirm_delete_file"] = None
+            st.session_state["confirm_bulk_delete"] = None
+            st.toast(f"'{target_label}' 선택 완료 — 상단 '노트 보관함' 탭을 눌러 확인하세요.")
+            st.rerun()
+    with c_no:
+        if st.button("No (취소)", type="secondary", use_container_width=True):
+            st.rerun()
+
+def load_memos():
+    raw, sha = get_file_from_github(MEMOS_JSON_PATH)
+    if not raw:
+        return [], sha
+    try:
+        data = json.loads(raw)
+        return data if isinstance(data, list) else [], sha
+    except json.JSONDecodeError:
+        return [], sha
+
+def save_memos(memos_list: list, sha: str = None):
+    content = json.dumps(memos_list, ensure_ascii=False, indent=2)
+    save_note_to_github(MEMOS_JSON_PATH, content, sha, message="Update personal memos")
+
+@st.dialog("메모 삭제 확인")
+def confirm_delete_memo_dialog(memo_idx: int, memo_title: str):
+    st.markdown(f"**'{memo_title}'** 메모를 삭제하시겠습니까?")
+    c_yes, c_no = st.columns(2)
+    with c_yes:
+        if st.button("삭제", type="primary", use_container_width=True):
+            memos, sha = load_memos()
+            if 0 <= memo_idx < len(memos):
+                memos.pop(memo_idx)
+                save_memos(memos, sha)
+                st.session_state["memos_loaded"] = False
+                st.toast(f"'{memo_title}' 삭제 완료")
+            st.rerun()
+    with c_no:
+        if st.button("취소", type="secondary", use_container_width=True):
+            st.rerun()
+
 # ---------------- 앱 진입 시 7일 경과 휴지통 자동 정리 ----------------
 if "trash_cleaned_once" not in st.session_state:
     cleanup_expired_trash()
     st.session_state["trash_cleaned_once"] = True
 
-# ---------------- 좌측 사이드바: 개인 메모장 ----------------
+# ---------------- 좌측 사이드바: 개인 메모장 (목록 · 2열×10줄 스크롤 · × 삭제 확인) ----------------
 with st.sidebar:
     st.markdown('<div class="sidebar-label">Personal Memo</div>', unsafe_allow_html=True)
-    if "memo_text_loaded" not in st.session_state:
-        m_content, m_sha = get_file_from_github(MEMO_PATH)
-        st.session_state["memo_content"] = m_content
-        st.session_state["memo_sha"] = m_sha
-        st.session_state["memo_text_loaded"] = True
+
+    if not st.session_state.get("memos_loaded", False):
+        m_list, m_sha = load_memos()
+        st.session_state["memos_list"] = m_list
+        st.session_state["memos_sha"] = m_sha
+        st.session_state["memos_loaded"] = True
+
+    if "memo_draft" not in st.session_state:
+        st.session_state["memo_draft"] = ""
 
     memo_val = st.text_area(
         "개인 메모",
-        value=st.session_state["memo_content"],
-        height=420,
-        placeholder="암기 팁, 오답 체크, 공부 계획 등을 자유롭게 메모하세요.",
+        value=st.session_state["memo_draft"],
+        height=180,
+        placeholder="암기 팁, 오답 체크 등을 입력 후 저장하세요.",
         label_visibility="collapsed",
-        key="memo_area"
+        key="memo_input_area"
     )
+
     if st.button("메모 저장", type="primary", use_container_width=True):
-        save_note_to_github(MEMO_PATH, memo_val, st.session_state.get("memo_sha"), message="Update personal memo")
-        _, new_sha = get_file_from_github(MEMO_PATH)
-        st.session_state["memo_content"] = memo_val
-        st.session_state["memo_sha"] = new_sha
-        st.toast("메모가 저장되었습니다.")
+        text_clean = memo_val.strip()
+        if text_clean:
+            memos, sha = load_memos()
+            now_str = datetime.now().strftime("%m/%d %H:%M")
+            memos.insert(0, {"text": text_clean, "date": now_str})
+            save_memos(memos, sha)
+            st.session_state["memos_loaded"] = False
+            st.session_state["memo_draft"] = ""
+            st.toast("메모가 목록에 저장되었습니다.")
+            st.rerun()
+        else:
+            st.warning("저장할 내용을 입력해 주세요.")
+
+    memos = st.session_state.get("memos_list", [])
+    st.markdown(f"<hr style='margin: 0.7rem 0 0.5rem 0;'><div class='sidebar-label'>저장된 메모 ({len(memos)})</div>", unsafe_allow_html=True)
+
+    if not memos:
+        st.caption("저장된 메모가 없습니다.")
+    else:
+        with st.container(height=460, border=False):
+            for row_start in range(0, len(memos), 2):
+                col_l, col_r = st.columns(2, gap="small")
+                for offset, col in enumerate([col_l, col_r]):
+                    idx = row_start + offset
+                    if idx >= len(memos):
+                        continue
+                    item = memos[idx]
+                    full_text = item.get("text", "")
+                    first_line = full_text.splitlines()[0] if full_text.splitlines() else "메모"
+                    short_title = first_line[:8] + ".." if len(first_line) > 8 else first_line
+
+                    with col:
+                        b_col, x_col = st.columns([3.2, 1], gap="small")
+                        with b_col:
+                            if st.button(short_title, key=f"memo_open_{idx}", help=full_text, use_container_width=True):
+                                st.session_state["memo_draft"] = full_text
+                                st.rerun()
+                        with x_col:
+                            if st.button("×", key=f"memo_del_{idx}", help="메모 삭제", use_container_width=True):
+                                confirm_delete_memo_dialog(idx, short_title)
 
 # ---------------- Gemini 분석 & 5대 카테고리 합성 ----------------
 def analyze_and_classify(gemini_file, filename: str) -> dict:
@@ -462,7 +565,6 @@ def synthesize_and_merge_note(category: str, exam_type: str, sub_topic: str, exi
     return text
 
 def render_answer_sheet(major: str, mid: str, minor: str, md_text: str, keyword: str = ""):
-    """실제 시공기술사 답안지 테두리 + 상단 머리말 + SVG 카드 렌더링"""
     header_html = f"""
     <table class="sheet-header-table">
         <tr>
@@ -497,18 +599,11 @@ def render_answer_sheet(major: str, mid: str, minor: str, md_text: str, keyword:
 
     st.markdown("</div>", unsafe_allow_html=True)
 
-def parse_level(path: str):
-    parts = path.replace(f"{NOTES_FOLDER}/", "").split("/")
-    if len(parts) >= 3:
-        return parts[0], parts[1], parts[2].replace(".md", "")
-    elif len(parts) == 2:
-        return parts[0], "기타", parts[1].replace(".md", "")
-    return "기존노트", "기타", parts[0].replace(".md", "")
-
-# ---------------- 메인 UI (3개 탭) ----------------
+# ---------------- 메인 UI (4개 탭) ----------------
 trash_count = len(list_trash_files())
-tab_upload, tab_vault, tab_trash = st.tabs([
+tab_upload, tab_index, tab_vault, tab_trash = st.tabs([
     "자료 업로드",
+    "전체 목차",
     "노트 보관함",
     f"휴지통 ({trash_count})" if trash_count else "휴지통"
 ])
@@ -618,9 +713,47 @@ with tab_upload:
             status_text.empty()
             st.session_state["queued_files"] = {}
             st.session_state["uploader_key"] += 1
-            st.info("노트 보관함 탭에서 실제 답안지 형태로 확인할 수 있습니다.")
+            st.info("전체 목차 또는 노트 보관함 탭에서 실제 답안지 형태로 확인할 수 있습니다.")
 
-# [탭 2] 보관함 (대·중·소 계층 선택 및 일괄 삭제 + 실제 답안지 테두리)
+# [탭 2] 전체 목차 (폴더 트리 + 대·중·소 클릭 시 Yes/No 팝업 이동)
+with tab_index:
+    st.markdown("#### 업로드 자료 전체 목차")
+    st.caption("항목 앞의 화살표/박스를 눌러 접고 펼칠 수 있으며, 대·중·소 버튼을 클릭하면 이동 확인 팝업이 뜹니다.")
+
+    index_files = list_saved_notes()
+    if not index_files:
+        st.info("아직 저장된 노트가 없습니다. '자료 업로드' 탭에서 자료를 추가해 주세요.")
+    else:
+        tree = {}
+        for f in index_files:
+            maj, mid, min_name = parse_level(f.path)
+            tree.setdefault(maj, {}).setdefault(mid, []).append((min_name, f.path))
+
+        for maj in sorted(tree.keys()):
+            mid_dict = tree[maj]
+            maj_total = sum(len(v) for v in mid_dict.values())
+
+            with st.expander(f"+ {maj}  ({maj_total}개)", expanded=False):
+                if st.button(f"대분류 열기: {maj}", key=f"idx_maj_{maj}", type="secondary"):
+                    confirm_move_dialog(maj, major=maj)
+
+                for mid in sorted(mid_dict.keys()):
+                    notes_in_mid = sorted(mid_dict[mid], key=lambda x: x[0])
+                    st.markdown("<div style='margin-left: 18px; margin-top: 6px;'>", unsafe_allow_html=True)
+                    with st.expander(f"+ {mid}  ({len(notes_in_mid)}개)", expanded=False):
+                        if st.button(f"중분류 열기: {maj} / {mid}", key=f"idx_mid_{maj}_{mid}", type="secondary"):
+                            confirm_move_dialog(f"{maj} / {mid}", major=maj, mid=mid)
+
+                        for min_name, n_path in notes_in_mid:
+                            if st.button(
+                                f"  - {min_name}",
+                                key=f"idx_min_{n_path}",
+                                use_container_width=True
+                            ):
+                                confirm_move_dialog(f"{maj} / {mid} / {min_name}", major=maj, mid=mid, note_path=n_path)
+                    st.markdown("</div>", unsafe_allow_html=True)
+
+# [탭 3] 노트 보관함 (대·중·소 계층 선택 및 일괄 삭제 + 실제 답안지 테두리)
 with tab_vault:
     saved_files = list_saved_notes()
 
@@ -648,12 +781,15 @@ with tab_vault:
             parsed = [(f, *parse_level(f.path)) for f in filtered_files]
             col_list, col_content = st.columns([1.25, 3.1], gap="large")
 
-            # 좌측: 대·중·소 계층 선택 및 삭제 관리
             with col_list:
                 majors = sorted(list({p[1] for p in parsed}))
+                if st.session_state.get("sel_major") not in majors:
+                    st.session_state["sel_major"] = majors[0]
                 sel_major = st.selectbox("대분류 (공종)", majors, key="sel_major")
 
                 mids = sorted(list({p[2] for p in parsed if p[1] == sel_major}))
+                if st.session_state.get("sel_mid") not in mids:
+                    st.session_state["sel_mid"] = mids[0]
                 sel_mid = st.selectbox("중분류 (유형)", mids, key="sel_mid")
 
                 major_files = [p[0] for p in parsed if p[1] == sel_major]
@@ -706,7 +842,6 @@ with tab_vault:
                         st.session_state["confirm_delete_file"] = None
                         st.rerun()
 
-            # 우측: 실제 답안지 시트 미리보기 또는 편집
             with col_content:
                 selected_path = st.session_state["selected_note_path"]
                 target_file = next(f for f in mid_files if f.path == selected_path)
@@ -777,7 +912,7 @@ with tab_vault:
                             use_container_width=True
                         )
 
-# [탭 3] 휴지통 (7일 보관 · 자동 영구 삭제 · 원클릭 복구)
+# [탭 4] 휴지통 (7일 보관 · 자동 영구 삭제 · 원클릭 복구)
 with tab_trash:
     st.markdown("#### 휴지통 (삭제 후 7일 보관 · 경과 시 자동 영구 삭제)")
     t_files = list_trash_files()
