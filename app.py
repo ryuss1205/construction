@@ -79,6 +79,16 @@ st.markdown(
         border-color: #334155;
     }
 
+    /* 업로드된 파일 목록 5줄 이상 한눈에 보이도록 확대 */
+    [data-testid="stFileUploader"] section + div {
+        max-height: 450px !important;
+        overflow-y: auto !important;
+    }
+    [data-testid="stFileUploader"] ul {
+        max-height: 320px !important;
+        overflow-y: auto !important;
+    }
+
     /* 버튼 모던화 */
     .stButton > button, .stDownloadButton > button {
         border-radius: 8px;
@@ -287,14 +297,142 @@ def synthesize_and_merge_note(category: str, existing_md: str, items: list) -> s
     text = re.sub(r"<svg[\s\S]*?</svg>", clean_svg, text, flags=re.IGNORECASE)
     return text
 
-def render_markdown_with_svg(md_text: str):
-    parts = re.split(r"(<svg[\s\S]*?</svg>)", md_text, flags=re.IGNORECASE)
-    for part in parts:
-        if part.strip().lower().startswith("<svg"):
-            svg_code = part.strip()
-            st.markdown(f'<div class="svg-card">{svg_code}</div>', unsafe_allow_html=True)
-        elif part.strip():
-            st.markdown(part)
+# [탭 2] 보관함 (키워드 검색 + 좌측 목록 / 우측 미리보기 + 상단 편집 버튼)
+with tab_vault:
+    saved_files = list_saved_notes()
+
+    if not saved_files:
+        st.info("저장된 노트가 없습니다. 자료 업로드 탭에서 문서를 추가해 주세요.")
+    else:
+        # 키워드 검색창
+        search_query = st.text_input(
+            "키워드 검색",
+            placeholder="파일명 또는 본문 키워드 검색 (예: 균열, 방음벽, KCS)",
+            label_visibility="collapsed"
+        ).strip()
+
+        # 파일명 + 본문 내용 기준 필터링
+        if search_query:
+            filtered_files = []
+            q_lower = search_query.lower()
+            for f in saved_files:
+                fname_match = q_lower in f.name.lower()
+                content_match = q_lower in f.decoded_content.decode("utf-8").lower()
+                if fname_match or content_match:
+                    filtered_files.append(f)
+        else:
+            filtered_files = saved_files
+
+        if not filtered_files:
+            st.warning(f"'{search_query}' 키워드가 포함된 노트를 찾을 수 없습니다.")
+        else:
+            file_names = [f.name for f in filtered_files]
+
+            if "selected_note" not in st.session_state or st.session_state["selected_note"] not in file_names:
+                st.session_state["selected_note"] = file_names[0]
+            if "edit_mode" not in st.session_state:
+                st.session_state["edit_mode"] = False
+
+            col_list, col_content = st.columns([1, 3.2], gap="large")
+
+            # 좌측: 노트 목록
+            with col_list:
+                label_text = f"Search ({len(file_names)})" if search_query else f"Notes ({len(file_names)})"
+                st.markdown(f'<div class="sidebar-label">{label_text}</div>', unsafe_allow_html=True)
+                for fname in file_names:
+                    is_selected = (st.session_state["selected_note"] == fname)
+                    label = fname.replace(".md", "")
+                    if st.button(
+                        label,
+                        key=f"note_btn_{fname}",
+                        type="primary" if is_selected else "secondary",
+                        use_container_width=True
+                    ):
+                        st.session_state["selected_note"] = fname
+                        st.session_state["edit_mode"] = False
+                        st.session_state["confirm_delete_file"] = None
+                        st.rerun()
+
+            # 우측: 미리보기 또는 직접 편집
+            with col_content:
+                selected_name = st.session_state["selected_note"]
+                target_file = next(f for f in filtered_files if f.name == selected_name)
+                current_content = target_file.decoded_content.decode("utf-8")
+
+                # 상단 헤더 바 (제목 + 우측 편집/미리보기 전환 버튼)
+                header_col, action_col = st.columns([3.5, 1])
+                with header_col:
+                    st.markdown(f"### {selected_name.replace('.md', '')}")
+                with action_col:
+                    st.markdown("<div style='height: 6px;'></div>", unsafe_allow_html=True)
+                    if not st.session_state["edit_mode"]:
+                        if st.button("편집", type="secondary", use_container_width=True):
+                            st.session_state["edit_mode"] = True
+                            st.session_state["confirm_delete_file"] = None
+                            st.rerun()
+                    else:
+                        if st.button("미리보기", type="secondary", use_container_width=True):
+                            st.session_state["edit_mode"] = False
+                            st.session_state["confirm_delete_file"] = None
+                            st.rerun()
+
+                st.markdown("<hr style='margin: 0.4rem 0 1.2rem 0; border: none; border-top: 1px solid #e5e7eb;'>", unsafe_allow_html=True)
+
+                # [보기 모드] (검색어 하이라이트 적용)
+                if not st.session_state["edit_mode"]:
+                    render_markdown_with_svg(current_content, keyword=search_query)
+
+                # [직접 편집 모드]
+                else:
+                    edited_content = st.text_area(
+                        "마크다운 편집",
+                        value=current_content,
+                        height=520,
+                        label_visibility="collapsed"
+                    )
+                    c1, c2, c3 = st.columns(3)
+                    with c1:
+                        if st.button("저장", type="primary", use_container_width=True):
+                            save_note_to_github(
+                                target_file.path,
+                                edited_content,
+                                target_file.sha,
+                                message=f"Manual edit: {selected_name}"
+                            )
+                            st.session_state["edit_mode"] = False
+                            st.toast("변경 사항이 저장되었습니다.")
+                            st.rerun()
+                    with c2:
+                        st.download_button(
+                            label="다운로드 (.md)",
+                            data=edited_content.encode("utf-8"),
+                            file_name=selected_name,
+                            mime="text/markdown",
+                            use_container_width=True
+                        )
+                    with c3:
+                        if st.button("삭제", use_container_width=True):
+                            st.session_state["confirm_delete_file"] = selected_name
+
+                    if st.session_state.get("confirm_delete_file") == selected_name:
+                        st.warning(f"'{selected_name}' 파일을 정말 삭제하시겠습니까? GitHub에서도 함께 삭제됩니다.")
+                        dc1, dc2 = st.columns(2)
+                        with dc1:
+                            if st.button("삭제 확인", type="primary", use_container_width=True):
+                                delete_note_from_github(
+                                    target_file.path,
+                                    target_file.sha,
+                                    message=f"Delete note: {selected_name}"
+                                )
+                                st.session_state["confirm_delete_file"] = None
+                                st.session_state["selected_note"] = None
+                                st.session_state["edit_mode"] = False
+                                st.toast(f"'{selected_name}' 삭제 완료")
+                                st.rerun()
+                        with dc2:
+                            if st.button("취소", use_container_width=True):
+                                st.session_state["confirm_delete_file"] = None
+                                st.rerun()
 
 # ---------------- 메인 UI (2개 탭) ----------------
 tab_upload, tab_vault = st.tabs(["자료 업로드", "노트 보관함"])
