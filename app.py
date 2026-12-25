@@ -1,4 +1,5 @@
 import os
+import re
 import json
 import time
 import tempfile
@@ -7,19 +8,155 @@ from github import Github, GithubException
 from google import genai
 from google.genai import types
 
-st.set_page_config(page_title="시공기술사 마스터 노트 누적 시스템", layout="wide")
-st.title("🏗️ 시공기술사 마스터 노트 자동 누적 & 보관함")
+st.set_page_config(
+    page_title="시공기술사 노트 아카이브",
+    layout="wide",
+    initial_sidebar_state="auto"
+)
+
+# ---------------- 모던 & 미니멀 커스텀 CSS ----------------
+st.markdown(
+    """
+    <style>
+    /* 전체 배경 및 폰트 여백 정돈 */
+    .block-container {
+        padding-top: 2.2rem;
+        padding-bottom: 3rem;
+        max-width: 1280px;
+    }
+
+    /* 타이포그래피 */
+    h1 {
+        font-weight: 700 !important;
+        letter-spacing: -0.03em !important;
+        font-size: 1.85rem !important;
+        color: #111827 !important;
+        margin-bottom: 0.25rem !important;
+    }
+    h2, h3, h4 {
+        font-weight: 600 !important;
+        letter-spacing: -0.02em !important;
+        color: #1f2937 !important;
+    }
+
+    /* 서브타이틀 */
+    .app-subtitle {
+        color: #6b7280;
+        font-size: 0.92rem;
+        margin-bottom: 1.6rem;
+    }
+
+    /* 탭 스타일 (미니멀 언더라인) */
+    .stTabs [data-baseweb="tab-list"] {
+        gap: 1.5rem;
+        border-bottom: 1px solid #e5e7eb;
+        margin-bottom: 1.25rem;
+    }
+    .stTabs [data-baseweb="tab"] {
+        font-size: 0.95rem;
+        font-weight: 500;
+        color: #6b7280;
+        padding: 0.6rem 0.2rem;
+        border-bottom: 2px solid transparent;
+    }
+    .stTabs [aria-selected="true"] {
+        color: #111827 !important;
+        font-weight: 600 !important;
+        border-bottom: 2px solid #111827 !important;
+    }
+
+    /* 파일 업로드(드래그 앤 드롭) 영역 확대 & 모던화 */
+    [data-testid="stFileUploaderDropzone"] {
+        min-height: 240px;
+        padding: 40px 24px;
+        border: 1.5px dashed #cbd5e1;
+        border-radius: 12px;
+        background-color: #f8fafc;
+        transition: all 0.15s ease;
+    }
+    [data-testid="stFileUploaderDropzone"]:hover {
+        background-color: #f1f5f9;
+        border-color: #334155;
+    }
+
+    /* 버튼 모던화 */
+    .stButton > button, .stDownloadButton > button {
+        border-radius: 8px;
+        font-weight: 500;
+        font-size: 0.88rem;
+        border: 1px solid #e5e7eb;
+        transition: all 0.15s ease;
+    }
+    .stButton > button[kind="primary"] {
+        background-color: #111827;
+        border-color: #111827;
+        color: #ffffff;
+    }
+    .stButton > button[kind="primary"]:hover {
+        background-color: #374151;
+        border-color: #374151;
+    }
+    .stButton > button[kind="secondary"] {
+        background-color: #ffffff;
+        color: #374151;
+    }
+    .stButton > button[kind="secondary"]:hover {
+        background-color: #f9fafb;
+        border-color: #9ca3af;
+        color: #111827;
+    }
+
+    /* 미리보기 카드 컨테이너 */
+    .preview-surface {
+        background-color: #ffffff;
+        border: 1px solid #e5e7eb;
+        border-radius: 12px;
+        padding: 24px 28px;
+        margin-top: 0.5rem;
+    }
+
+    /* 목록 구분 헤더 */
+    .sidebar-label {
+        font-size: 0.78rem;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: #6b7280;
+        margin-bottom: 0.6rem;
+    }
+
+    /* SVG 도면 카드 */
+    .svg-card {
+        background: #ffffff;
+        border: 1px solid #e5e7eb;
+        border-radius: 10px;
+        padding: 18px;
+        margin: 14px 0;
+        text-align: center;
+        overflow-x: auto;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True
+)
+
+st.markdown("# 시공기술사 마스터 노트")
+st.markdown('<div class="app-subtitle">서브노트 자동 분류 · 핵심/차별화 병합 · 영구 아카이브</div>', unsafe_allow_html=True)
 
 # ---------------- 사이드바 로그인 ----------------
 with st.sidebar:
-    st.header("로그인")
-    user_pw = st.text_input("비밀번호 입력", type="password")
+    st.markdown('<div class="sidebar-label">Access</div>', unsafe_allow_html=True)
+    user_pw = st.text_input("비밀번호", type="password", placeholder="비밀번호 입력", label_visibility="collapsed")
     st.markdown("---")
-    st.markdown("**기능 안내**\n- **탭1:** 자료 업로드 → 기존 노트에 자동 누적 병합\n- **탭2:** 공종별 폴더(GitHub) 열람·직접 편집·다운로드")
+    st.markdown(
+        "**사용 안내**\n"
+        "- **자료 업로드:** PDF/이미지 분석 후 공종별 노트에 누적 병합\n"
+        "- **노트 보관함:** 좌측 목록에서 항목 선택 후 열람 및 편집"
+    )
 
 correct_pw = st.secrets.get("APP_PASSWORD", "")
 if not correct_pw or user_pw != correct_pw:
-    st.info("좌측 사이드바에 비밀번호를 입력하세요.")
+    st.info("좌측 사이드바에 비밀번호를 입력해 주세요.")
     st.stop()
 
 # API 및 GitHub 연결
@@ -28,9 +165,8 @@ gh = Github(st.secrets["GITHUB_TOKEN"])
 repo = gh.get_repo(st.secrets["GITHUB_REPO"])
 NOTES_FOLDER = "master_notes"
 
-# ---------------- 헬퍼 함수 (503/429 자동 재시도 포함) ----------------
+# ---------------- 헬퍼 함수 ----------------
 def call_gemini_with_retry(contents, config, model="gemini-3.5-flash-lite", max_retries=4):
-    """503(서버 혼잡) 또는 429(요청 제한) 오류 발생 시 자동으로 대기 후 재시도"""
     for attempt in range(max_retries):
         try:
             return client.models.generate_content(
@@ -43,7 +179,7 @@ def call_gemini_with_retry(contents, config, model="gemini-3.5-flash-lite", max_
             if any(code in err_msg for code in ["503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED"]):
                 wait_sec = 6 * (attempt + 1)
                 if attempt < max_retries - 1:
-                    st.toast(f"⏳ AI 서버 일시 혼잡({wait_sec}초 대기 후 자동 재시도 {attempt+1}/{max_retries})")
+                    st.toast(f"서버 혼잡으로 {wait_sec}초 후 재시도합니다 ({attempt+1}/{max_retries})")
                     time.sleep(wait_sec)
                     continue
             raise e
@@ -82,7 +218,6 @@ def analyze_and_classify(gemini_file, filename: str) -> dict:
     return result
 
 def get_existing_note(category: str):
-    """GitHub master_notes 폴더에서 기존 마스터 노트 불러오기"""
     safe_name = category.replace("/", "_").replace(" ", "")
     path = f"{NOTES_FOLDER}/{safe_name}.md"
     try:
@@ -92,21 +227,18 @@ def get_existing_note(category: str):
         return "", None, path
 
 def save_note_to_github(path: str, content: str, sha: str = None, message: str = "Update master note"):
-    """GitHub master_notes 폴더에 생성 또는 덮어쓰기 저장"""
     if sha:
         repo.update_file(path, message, content, sha)
     else:
         repo.create_file(path, message, content)
 
 def delete_note_from_github(path: str, sha: str, message: str = "Delete master note"):
-    """GitHub master_notes 폴더에서 지정된 .md 파일 삭제"""
     repo.delete_file(path, message, sha)
-    
+
 def list_saved_notes():
-    """GitHub master_notes 폴더 내 저장된 .md 파일 목록 반환"""
     try:
         contents = repo.get_contents(NOTES_FOLDER)
-        return [c for c in contents if c.name.endswith(".md")]
+        return sorted([c for c in contents if c.name.endswith(".md")], key=lambda x: x.name)
     except GithubException:
         return []
 
@@ -117,22 +249,21 @@ def synthesize_and_merge_note(category: str, existing_md: str, items: list) -> s
 
     system_instruction = """
     당신은 건축시공기술사 수석 합격자이자 채점위원 수준의 멘토입니다.
-    [기존 마스터 노트]가 있다면 절대로 핵심 내용을 삭제하지 말고, [신규 추가 자료]를 교차 분석해 통합·업그레이드하세요.
+    [기존 마스터 노트]가 있다면 핵심 내용을 삭제하지 말고, [신규 추가 자료]를 교차 분석해 통합·업그레이드하세요.
 
     [작성 원칙]
     1. 문체: 서술형 금지. 명사형 종결, 개조식, 핵심 키워드·수치 중심 압축.
     2. 융합 전략:
-       - [★ 빈출·공통 핵심]: 여러 자료에서 반복 등장하는 필수 이론, 메커니즘, 원인/대책.
-       - [💡 차별화 Kick]: 소수 자료에만 있으나 고득점을 가르는 최신 기준(KCS), 특수 수치, 현장 사례.
+       - [빈출·공통 핵심]: 여러 자료에서 반복 등장하는 필수 이론, 메커니즘, 원인/대책.
+       - [차별화 Kick]: 소수 자료에만 있으나 고득점을 가르는 최신 기준(KCS), 특수 수치, 현장 사례.
     3. 구조: 기술사 표준 목차 준수 (개요 → 분류/원리/메커니즘 → 문제점/원인 → 대책/시공 유의사항 → 결론/현장 제언).
     4. 시각화 (절대 ASCII 아트 및 코드블록 금지):
        - 텍스트 기호(|, ─, ┌ 등)를 절대 사용하지 마세요.
        - 반드시 순수 SVG 태그(<svg> ... </svg>)만 본문에 직접 작성하세요.
-       - 중요 규칙:
-         * ```svg 또는 ``` 같은 마크다운 코드 블록 기호를 절대 감싸지 마세요.
-         * <svg>와 </svg> 태그 내부에는 빈 줄(엔터 두 번)을 절대 넣지 마세요.
-         * viewBox="0 0 700 320" 기준, width="100%", 흰 배경(<rect width="100%" height="100%" fill="#ffffff"/>).
-         * 미니멀 컬러: 검은색(#222222) 실선, 연한 회색(#f0f2f5) 채움, 포인트 블루(#1d6fa5) 치수선.
+       - ```svg 또는 ``` 같은 마크다운 코드 블록 기호를 절대 감싸지 마세요.
+       - <svg>와 </svg> 태그 내부에는 빈 줄(엔터 두 번)을 절대 넣지 마세요.
+       - viewBox="0 0 700 320" 기준, width="100%", 흰 배경(<rect width="100%" height="100%" fill="#ffffff"/>).
+       - 미니멀 컬러: 검은색(#1f2937) 실선, 연한 회색(#f3f4f6) 채움, 포인트 블루(#2563eb) 치수선.
     """
 
     if existing_md:
@@ -147,134 +278,175 @@ def synthesize_and_merge_note(category: str, existing_md: str, items: list) -> s
             temperature=0.2
         )
     )
+
     text = response.text
-    # 1) ```svg ... ``` 또는 ```html ... ``` 코드 블록 껍데기 자동 제거
     text = re.sub(r"```(?:svg|html|xml)?\s*(<svg[\s\S]*?</svg>)\s*```", r"\1", text, flags=re.IGNORECASE)
-    # 2) <svg> ~ </svg> 내부의 빈 줄(엔터 두 번) 자동 제거 (옵시디언 렌더링 깨짐 방지)
     def clean_svg(match):
         svg_block = match.group(0)
         return "\n".join(line.strip() for line in svg_block.splitlines() if line.strip())
     text = re.sub(r"<svg[\s\S]*?</svg>", clean_svg, text, flags=re.IGNORECASE)
     return text
 
-import re
-
 def render_markdown_with_svg(md_text: str):
-    """마크다운 안의 ```svg ... ``` 블록을 찾아 실제 벡터 도면 이미지로 렌더링"""
     parts = re.split(r"(<svg[\s\S]*?</svg>)", md_text, flags=re.IGNORECASE)
     for part in parts:
         if part.strip().lower().startswith("<svg"):
             svg_code = part.strip()
-            st.markdown(
-                f'<div style="background:#ffffff; padding:16px; border:1px solid #e0e0e0; '
-                f'border-radius:8px; margin:12px 0; text-align:center; overflow-x:auto;">'
-                f'{svg_code}</div>',
-                unsafe_allow_html=True
-            )
+            st.markdown(f'<div class="svg-card">{svg_code}</div>', unsafe_allow_html=True)
         elif part.strip():
             st.markdown(part)
-            
+
 # ---------------- 메인 UI (2개 탭) ----------------
-tab_upload, tab_vault = st.tabs(["📤 자료 추가 및 자동 누적", "📂 내 노트 보관함 (열람·편집)"])
+tab_upload, tab_vault = st.tabs(["자료 업로드", "노트 보관함"])
 
 # [탭 1] 업로드 및 누적 병합
 with tab_upload:
-    st.subheader("서브노트 추가 업로드")
+    st.markdown("#### 서브노트 추가")
+    st.caption("PDF, JPG, PNG 파일을 아래 영역에 드래그 앤 드롭한 뒤 병합을 실행하세요.")
+
     uploaded_files = st.file_uploader(
-        "PDF, JPG, PNG 파일 드래그 앤 드롭 (기존 공종 노트와 자동 병합됩니다)",
+        "파일 업로드",
         type=["pdf", "jpg", "jpeg", "png"],
-        accept_multiple_files=True
+        accept_multiple_files=True,
+        label_visibility="collapsed"
     )
 
-    if uploaded_files and st.button("🚀 분석 및 기존 노트에 누적 병합"):
-        categories = {}
-        progress_bar = st.progress(0)
-        status_text = st.empty()
+    if uploaded_files:
+        st.markdown("")
+        if st.button("분석 및 기존 노트에 병합", type="primary"):
+            categories = {}
+            progress_bar = st.progress(0)
+            status_text = st.empty()
 
-        for idx, file in enumerate(uploaded_files):
-            status_text.text(f"[{idx+1}/{len(uploaded_files)}] '{file.name}' 분석 및 분류 중...")
-            g_file = upload_to_gemini(file)
-            analysis = analyze_and_classify(g_file, file.name)
-            cat = analysis.get("category", "기타_미분류")
-            categories.setdefault(cat, []).append(analysis)
-            client.files.delete(name=g_file.name)
-            progress_bar.progress((idx + 1) / len(uploaded_files))
+            for idx, file in enumerate(uploaded_files):
+                status_text.text(f"[{idx+1}/{len(uploaded_files)}] {file.name} 분석 중")
+                g_file = upload_to_gemini(file)
+                analysis = analyze_and_classify(g_file, file.name)
+                cat = analysis.get("category", "기타_미분류")
+                categories.setdefault(cat, []).append(analysis)
+                client.files.delete(name=g_file.name)
+                progress_bar.progress((idx + 1) / len(uploaded_files))
 
-        for cat, items in categories.items():
-            status_text.text(f"'{cat}' 기존 노트 확인 및 신규 자료 누적 병합 중...")
-            existing_md, sha, path = get_existing_note(cat)
-            merged_md = synthesize_and_merge_note(cat, existing_md, items)
-            save_note_to_github(path, merged_md, sha, message=f"Merge {len(items)} files into {cat}")
-            st.success(f"✅ `{path}` 저장/업데이트 완료! ({len(items)}건 누적 반영)")
+            for cat, items in categories.items():
+                status_text.text(f"{cat} 노트 병합 및 저장 중")
+                existing_md, sha, path = get_existing_note(cat)
+                merged_md = synthesize_and_merge_note(cat, existing_md, items)
+                save_note_to_github(path, merged_md, sha, message=f"Merge {len(items)} files into {cat}")
+                st.success(f"{path} 저장 완료 ({len(items)}건 반영)")
 
-        status_text.empty()
-        st.info("이제 상단의 **'📂 내 노트 보관함'** 탭에서 누적된 결과를 확인하고 직접 편집할 수 있습니다.")
+            status_text.empty()
+            st.info("노트 보관함 탭에서 업데이트된 문서를 확인할 수 있습니다.")
 
-# [탭 2] 보관함 (폴더 열람, 직접 편집, 다운로드)
+# [탭 2] 보관함 (좌측 목록 / 우측 미리보기 + 상단 편집 버튼)
 with tab_vault:
-    st.subheader("공종별 누적 마스터 노트 관리")
     saved_files = list_saved_notes()
 
     if not saved_files:
-        st.warning("아직 저장된 마스터 노트가 없습니다. 첫 번째 탭에서 자료를 업로드해 보세요.")
+        st.info("저장된 노트가 없습니다. 자료 업로드 탭에서 문서를 추가해 주세요.")
     else:
         file_names = [f.name for f in saved_files]
-        selected_name = st.selectbox("열람/편집할 공종 노트 선택", file_names)
-        target_file = next(f for f in saved_files if f.name == selected_name)
 
-        current_content = target_file.decoded_content.decode("utf-8")
+        if "selected_note" not in st.session_state or st.session_state["selected_note"] not in file_names:
+            st.session_state["selected_note"] = file_names[0]
+        if "edit_mode" not in st.session_state:
+            st.session_state["edit_mode"] = False
 
-        col_view, col_edit = st.columns(2)
-        with col_view:
-            st.markdown("### 👁️ 미리보기")
-            render_markdown_with_svg(current_content)
+        col_list, col_content = st.columns([1, 3.2], gap="large")
 
-        with col_edit:
-            st.markdown("### ✏️ 직접 편집 (수정 후 저장)")
-            edited_content = st.text_area(
-                "마크다운 원문 편집",
-                value=current_content,
-                height=500,
-                label_visibility="collapsed"
-            )
-            c1, c2, c3 = st.columns(3)
-            with c1:
-                if st.button("💾 수정 저장", use_container_width=True):
-                    save_note_to_github(
-                        target_file.path,
-                        edited_content,
-                        target_file.sha,
-                        message=f"Manual edit: {selected_name}"
-                    )
-                    st.success("저장 완료!")
-                    st.rerun()
-            with c2:
-                st.download_button(
-                    label="📥 .md 다운로드",
-                    data=edited_content.encode("utf-8"),
-                    file_name=selected_name,
-                    mime="text/markdown",
+        # 좌측: 노트 목록
+        with col_list:
+            st.markdown(f'<div class="sidebar-label">Notes ({len(file_names)})</div>', unsafe_allow_html=True)
+            for fname in file_names:
+                is_selected = (st.session_state["selected_note"] == fname)
+                label = fname.replace(".md", "")
+                if st.button(
+                    label,
+                    key=f"note_btn_{fname}",
+                    type="primary" if is_selected else "secondary",
                     use_container_width=True
-                )
-            with c3:
-                if st.button("🗑️ 노트 삭제", use_container_width=True):
-                    st.session_state["confirm_delete_file"] = selected_name
+                ):
+                    st.session_state["selected_note"] = fname
+                    st.session_state["edit_mode"] = False
+                    st.session_state["confirm_delete_file"] = None
+                    st.rerun()
 
-            # 삭제 재확인 경고창
-            if st.session_state.get("confirm_delete_file") == selected_name:
-                st.warning(f"⚠️ **'{selected_name}'** 파일을 정말 삭제하시겠습니까? (GitHub에서도 삭제됩니다)")
-                dc1, dc2 = st.columns(2)
-                with dc1:
-                    if st.button("✅ 예, 삭제합니다", type="primary", use_container_width=True):
-                        delete_note_from_github(
+        # 우측: 미리보기 또는 직접 편집
+        with col_content:
+            selected_name = st.session_state["selected_note"]
+            target_file = next(f for f in saved_files if f.name == selected_name)
+            current_content = target_file.decoded_content.decode("utf-8")
+
+            # 상단 헤더 바 (제목 + 우측 편집/미리보기 전환 버튼)
+            header_col, action_col = st.columns([3.5, 1])
+            with header_col:
+                st.markdown(f"### {selected_name.replace('.md', '')}")
+            with action_col:
+                st.markdown("<div style='height: 6px;'></div>", unsafe_allow_html=True)
+                if not st.session_state["edit_mode"]:
+                    if st.button("편집", type="secondary", use_container_width=True):
+                        st.session_state["edit_mode"] = True
+                        st.session_state["confirm_delete_file"] = None
+                        st.rerun()
+                else:
+                    if st.button("미리보기", type="secondary", use_container_width=True):
+                        st.session_state["edit_mode"] = False
+                        st.session_state["confirm_delete_file"] = None
+                        st.rerun()
+
+            st.markdown("<hr style='margin: 0.4rem 0 1.2rem 0; border: none; border-top: 1px solid #e5e7eb;'>", unsafe_allow_html=True)
+
+            # [보기 모드]
+            if not st.session_state["edit_mode"]:
+                render_markdown_with_svg(current_content)
+
+            # [직접 편집 모드]
+            else:
+                edited_content = st.text_area(
+                    "마크다운 편집",
+                    value=current_content,
+                    height=520,
+                    label_visibility="collapsed"
+                )
+                c1, c2, c3 = st.columns(3)
+                with c1:
+                    if st.button("저장", type="primary", use_container_width=True):
+                        save_note_to_github(
                             target_file.path,
+                            edited_content,
                             target_file.sha,
-                            message=f"Delete note: {selected_name}"
+                            message=f"Manual edit: {selected_name}"
                         )
-                        st.session_state["confirm_delete_file"] = None
-                        st.success(f"'{selected_name}' 삭제 완료!")
+                        st.session_state["edit_mode"] = False
+                        st.toast("변경 사항이 저장되었습니다.")
                         st.rerun()
-                with dc2:
-                    if st.button("❌ 취소", use_container_width=True):
-                        st.session_state["confirm_delete_file"] = None
-                        st.rerun()
+                with c2:
+                    st.download_button(
+                        label="다운로드 (.md)",
+                        data=edited_content.encode("utf-8"),
+                        file_name=selected_name,
+                        mime="text/markdown",
+                        use_container_width=True
+                    )
+                with c3:
+                    if st.button("삭제", use_container_width=True):
+                        st.session_state["confirm_delete_file"] = selected_name
+
+                if st.session_state.get("confirm_delete_file") == selected_name:
+                    st.warning(f"'{selected_name}' 파일을 정말 삭제하시겠습니까? GitHub에서도 함께 삭제됩니다.")
+                    dc1, dc2 = st.columns(2)
+                    with dc1:
+                        if st.button("삭제 확인", type="primary", use_container_width=True):
+                            delete_note_from_github(
+                                target_file.path,
+                                target_file.sha,
+                                message=f"Delete note: {selected_name}"
+                            )
+                            st.session_state["confirm_delete_file"] = None
+                            st.session_state["selected_note"] = None
+                            st.session_state["edit_mode"] = False
+                            st.toast(f"'{selected_name}' 삭제 완료")
+                            st.rerun()
+                    with dc2:
+                        if st.button("취소", use_container_width=True):
+                            st.session_state["confirm_delete_file"] = None
+                            st.rerun()
