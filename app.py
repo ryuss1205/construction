@@ -270,8 +270,10 @@ def save_note_to_github(path: str, content: str, sha: str = None, message: str =
         repo.update_file(path, message, content, sha)
     else:
         repo.create_file(path, message, content)
-
-def list_saved_notes():
+    clear_github_cache()
+    
+@st.cache_data(ttl=300, show_spinner=False)
+def list_saved_notes_cached():
     results = []
     def _walk(folder_path):
         try:
@@ -280,11 +282,40 @@ def list_saved_notes():
                 if item.type == "dir":
                     _walk(item.path)
                 elif item.name.endswith(".md"):
-                    results.append(item)
+                    results.append({
+                        "path": item.path,
+                        "name": item.name,
+                        "sha": item.sha,
+                        "content": item.decoded_content.decode("utf-8"),
+                    })
         except GithubException:
             pass
     _walk(NOTES_FOLDER)
-    return sorted(results, key=lambda x: x.path)
+    return sorted(results, key=lambda x: x["path"])
+
+@st.cache_data(ttl=300, show_spinner=False)
+def list_trash_files_cached():
+    try:
+        items = repo.get_contents(TRASH_FOLDER)
+        return sorted(
+            [
+                {
+                    "path": c.path,
+                    "name": c.name,
+                    "sha": c.sha,
+                    "content": c.decoded_content.decode("utf-8"),
+                }
+                for c in items if c.name.endswith(".md")
+            ],
+            key=lambda x: x["name"],
+            reverse=True,
+        )
+    except GithubException:
+        return []
+
+def clear_github_cache():
+    list_saved_notes_cached.clear()
+    list_trash_files_cached.clear()
 
 def parse_level(path: str):
     parts = path.replace(f"{NOTES_FOLDER}/", "").split("/")
@@ -312,12 +343,13 @@ def decode_trash_info(trash_name: str):
 
 def move_to_trash(target_files: list, label: str):
     for f in target_files:
-        content = f.decoded_content.decode("utf-8")
+        content = f["content"]
         trash_path = encode_trash_name(f.path)
         _, existing_sha = get_file_from_github(trash_path)
         save_note_to_github(trash_path, content, existing_sha, message=f"Move to trash ({label}): {f.path}")
         repo.delete_file(f.path, f"Trash deleted ({label}): {f.path}", f.sha)
-
+    clear_github_cache()
+    
 def list_trash_files():
     try:
         items = repo.get_contents(TRASH_FOLDER)
@@ -341,8 +373,9 @@ def restore_from_trash(trash_file):
     _, existing_sha = get_file_from_github(orig_path)
     save_note_to_github(orig_path, content, existing_sha, message=f"Restore from trash: {orig_path}")
     repo.delete_file(trash_file.path, f"Removed from trash after restore: {trash_file.name}", trash_file.sha)
+    clear_github_cache()
     return orig_path
-
+    
 # ---------------- 팝업 다이얼로그 (목차 이동 확인 / 메모 삭제 확인) ----------------
 @st.dialog("이동 확인")
 def confirm_move_dialog(target_label: str, major: str, mid: str = None, note_path: str = None):
@@ -600,7 +633,10 @@ def render_answer_sheet(major: str, mid: str, minor: str, md_text: str, keyword:
     st.markdown("</div>", unsafe_allow_html=True)
 
 # ---------------- 메인 UI (4개 탭) ----------------
+saved_files = list_saved_notes_cached()
+trash_files = list_trash_files_cached()
 trash_count = len(list_trash_files())
+
 tab_upload, tab_index, tab_vault, tab_trash = st.tabs([
     "자료 업로드",
     "전체 목차",
@@ -720,7 +756,7 @@ with tab_index:
     st.markdown("#### 업로드 자료 전체 목차")
     st.caption("항목 앞의 화살표/박스를 눌러 접고 펼칠 수 있으며, 대·중·소 버튼을 클릭하면 이동 확인 팝업이 뜹니다.")
 
-    index_files = list_saved_notes()
+    for f in saved_files:
     if not index_files:
         st.info("아직 저장된 노트가 없습니다. '자료 업로드' 탭에서 자료를 추가해 주세요.")
     else:
@@ -755,8 +791,7 @@ with tab_index:
 
 # [탭 3] 노트 보관함 (대·중·소 계층 선택 및 일괄 삭제 + 실제 답안지 테두리)
 with tab_vault:
-    saved_files = list_saved_notes()
-
+    
     if not saved_files:
         st.info("저장된 노트가 없습니다. 자료 업로드 탭에서 문서를 추가해 주세요.")
     else:
@@ -770,7 +805,7 @@ with tab_vault:
             q_lower = search_query.lower()
             filtered_files = [
                 f for f in saved_files
-                if q_lower in f.path.lower() or q_lower in f.decoded_content.decode("utf-8").lower()
+                if q_lower in f["path"].lower() or q_lower in f.decoded_content.decode("utf-8").lower()
             ]
         else:
             filtered_files = saved_files
@@ -829,7 +864,7 @@ with tab_vault:
                     st.session_state["edit_mode"] = False
 
                 for f in mid_files:
-                    minor_name = f.name.replace(".md", "")
+                    minor_name = f["name"].replace(".md", "")
                     is_selected = (st.session_state["selected_note_path"] == f.path)
                     if st.button(
                         minor_name,
@@ -897,7 +932,7 @@ with tab_vault:
                             save_note_to_github(
                                 target_file.path,
                                 edited_content,
-                                target_file.sha,
+                                target_file["sha"],
                                 message=f"Manual edit: {selected_path}"
                             )
                             st.session_state["edit_mode"] = False
@@ -915,7 +950,7 @@ with tab_vault:
 # [탭 4] 휴지통 (7일 보관 · 자동 영구 삭제 · 원클릭 복구)
 with tab_trash:
     st.markdown("#### 휴지통 (삭제 후 7일 보관 · 경과 시 자동 영구 삭제)")
-    t_files = list_trash_files()
+    t_files = trash_files
 
     if not t_files:
         st.info("휴지통이 비어 있습니다.")
@@ -926,7 +961,7 @@ with tab_trash:
         with hc2:
             if st.button("휴지통 비우기", type="secondary", use_container_width=True):
                 for tf in t_files:
-                    repo.delete_file(tf.path, f"Empty trash: {tf.name}", tf.sha)
+                    repo.delete_file(tf["path"], f"Empty trash: {tf["name"]}", tf["sha"])
                 st.toast("휴지통을 모두 비웠습니다.")
                 st.rerun()
 
