@@ -61,16 +61,13 @@ st.markdown(
         border-bottom: 2px solid #111827 !important;
     }
 
-    /* 파일 업로드(드래그 앤 드롭) 바깥 영역 */
+    /* 파일 업로드(드래그 앤 드롭) 영역 */
     [data-testid="stFileUploaderDropzone"] {
-        min-height: 290px !important;
-        max-height: 320px !important;
+        min-height: 110px !important;
         padding: 20px 24px !important;
         border: 1.5px dashed #cbd5e1 !important;
         border-radius: 12px !important;
         background-color: #f8fafc !important;
-        align-items: flex-start !important;
-        overflow-y: auto !important;
         transition: all 0.15s ease;
     }
     [data-testid="stFileUploaderDropzone"]:hover {
@@ -78,13 +75,10 @@ st.markdown(
         border-color: #334155 !important;
     }
 
-    /* 안쪽 모든 숨겨진 목록 래퍼의 높이 제한(2.5줄 잘림) 강제 해제 */
-    [data-testid="stFileUploaderDropzone"] * {
-        max-height: none !important;
-    }
-    [data-testid="stFileUploader"] section > div {
-        max-height: none !important;
-        overflow: visible !important;
+    /* 기본 바둑판 칩 목록 숨기기 (아래 커스텀 1줄 리스트로 대체) */
+    [data-testid="stFileUploader"] section + div,
+    [data-testid="stFileUploader"] ul {
+        display: none !important;
     }
     </style>
     """,
@@ -259,33 +253,103 @@ def render_markdown_with_svg(md_text: str, keyword: str = ""):
 # ---------------- 메인 UI (2개 탭) ----------------
 tab_upload, tab_vault = st.tabs(["자료 업로드", "노트 보관함"])
 
-# [탭 1] 업로드 및 누적 병합
+# [탭 1] 업로드 및 누적 병합 (한 줄 1파일 · 최대 70자 · 20개 스크롤 · 체크 삭제)
 with tab_upload:
     st.markdown("#### 서브노트 추가")
-    st.caption("PDF, JPG, PNG 파일을 아래 영역에 드래그 앤 드롭한 뒤 병합을 실행하세요.")
+    st.caption("PDF, JPG, PNG 파일을 드래그 앤 드롭하면 아래 목록에 한 줄씩 추가됩니다.")
+
+    # 업로드 파일 대기열 및 업로더 초기화용 키
+    if "queued_files" not in st.session_state:
+        st.session_state["queued_files"] = {}  # {파일명: {name, size, data}}
+    if "uploader_key" not in st.session_state:
+        st.session_state["uploader_key"] = 0
 
     uploaded_files = st.file_uploader(
         "파일 업로드",
         type=["pdf", "jpg", "jpeg", "png"],
         accept_multiple_files=True,
-        label_visibility="collapsed"
+        label_visibility="collapsed",
+        key=f"uploader_{st.session_state['uploader_key']}"
     )
 
+    # 새로 드롭된 파일을 대기열에 자동 누적
     if uploaded_files:
+        for f in uploaded_files:
+            if f.name not in st.session_state["queued_files"]:
+                st.session_state["queued_files"][f.name] = {
+                    "name": f.name,
+                    "size": f.size,
+                    "data": f.getvalue(),
+                }
+
+    q_items = list(st.session_state["queued_files"].values())
+
+    if q_items:
+        st.markdown("---")
+        # 상단 제어 바: 총 개수 / 전체 체크 / 전체 해제 / 선택 삭제
+        c_info, c_all, c_none, c_del = st.columns([2.6, 1, 1, 1.2])
+        with c_info:
+            st.markdown(f"**업로드 대기 목록 ({len(q_items)}개)**")
+        with c_all:
+            if st.button("전체 체크", use_container_width=True):
+                for item in q_items:
+                    st.session_state[f"chk_{item['name']}"] = True
+                st.rerun()
+        with c_none:
+            if st.button("전체 해제", use_container_width=True):
+                for item in q_items:
+                    st.session_state[f"chk_{item['name']}"] = False
+                st.rerun()
+        with c_del:
+            if st.button("선택 삭제", type="secondary", use_container_width=True):
+                to_delete = [
+                    item["name"] for item in q_items
+                    if st.session_state.get(f"chk_{item['name']}", False)
+                ]
+                for name in to_delete:
+                    st.session_state["queued_files"].pop(name, None)
+                    st.session_state.pop(f"chk_{name}", None)
+                # 업로더 캐시 리셋(지운 파일이 다시 들어오지 않게)
+                st.session_state["uploader_key"] += 1
+                st.rerun()
+
+        # 파일 목록 컨테이너: 20개까지 한눈에 표시, 초과 시 우측 스크롤 (약 760px)
+        with st.container(height=760, border=True):
+            for item in q_items:
+                fname = item["name"]
+                # 가로 최대 70자 표기 (초과 시 말줄임)
+                display_name = fname if len(fname) <= 70 else fname[:67] + "..."
+                size_mb = f"{item['size'] / (1024 * 1024):.1f}MB" if item["size"] >= 1024 * 1024 else f"{item['size'] / 1024:.0f}KB"
+                st.checkbox(
+                    f"{display_name}  ({size_mb})",
+                    key=f"chk_{fname}",
+                    value=st.session_state.get(f"chk_{fname}", False)
+                )
+
         st.markdown("")
         if st.button("분석 및 기존 노트에 병합", type="primary"):
             categories = {}
             progress_bar = st.progress(0)
             status_text = st.empty()
 
-            for idx, file in enumerate(uploaded_files):
-                status_text.text(f"[{idx+1}/{len(uploaded_files)}] {file.name} 분석 중")
-                g_file = upload_to_gemini(file)
-                analysis = analyze_and_classify(g_file, file.name)
+            for idx, item in enumerate(q_items):
+                status_text.text(f"[{idx+1}/{len(q_items)}] {item['name']} 분석 중")
+                # bytes 데이터를 임시 파일로 업로드
+                suffix = os.path.splitext(item["name"])[1]
+                with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+                    tmp.write(item["data"])
+                    tmp_path = tmp.name
+                try:
+                    g_file = client.files.upload(file=tmp_path)
+                finally:
+                    if os.path.exists(tmp_path):
+                        os.remove(tmp_path)
+
+                analysis = analyze_and_classify(g_file, item["name"])
                 cat = analysis.get("category", "기타_미분류")
                 categories.setdefault(cat, []).append(analysis)
                 client.files.delete(name=g_file.name)
-                progress_bar.progress((idx + 1) / len(uploaded_files))
+                progress_bar.progress((idx + 1) / len(q_items))
 
             for cat, items in categories.items():
                 status_text.text(f"{cat} 노트 병합 및 저장 중")
@@ -295,6 +359,9 @@ with tab_upload:
                 st.success(f"{path} 저장 완료 ({len(items)}건 반영)")
 
             status_text.empty()
+            # 병합 완료 후 대기열 초기화
+            st.session_state["queued_files"] = {}
+            st.session_state["uploader_key"] += 1
             st.info("노트 보관함 탭에서 업데이트된 문서를 확인할 수 있습니다.")
 
 # [탭 2] 보관함 (키워드 검색 + 좌측 목록 / 우측 미리보기 + 상단 편집 버튼)
