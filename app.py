@@ -61,13 +61,14 @@ st.markdown(
         border-bottom: 2px solid #111827 !important;
     }
 
-    /* 파일 업로드(드래그 앤 드롭) 영역 확대 & 모던화 */
+    /* 파일 업로드(드래그 앤 드롭) 바깥 영역 */
     [data-testid="stFileUploaderDropzone"] {
-        min-height: 240px;
-        padding: 40px 24px;
+        min-height: 290px;
+        padding: 20px 24px;
         border: 1.5px dashed #cbd5e1;
         border-radius: 12px;
         background-color: #f8fafc;
+        align-items: flex-start;
         transition: all 0.15s ease;
     }
     [data-testid="stFileUploaderDropzone"]:hover {
@@ -75,13 +76,12 @@ st.markdown(
         border-color: #334155;
     }
 
-    /* 업로드된 파일 목록 5줄 이상 한눈에 보이도록 확대 */
-    [data-testid="stFileUploader"] section + div {
-        max-height: 450px !important;
-        overflow-y: auto !important;
-    }
-    [data-testid="stFileUploader"] ul {
-        max-height: 450px !important;
+    /* 안쪽 파일 칩 목록을 5줄 높이(약 280px)까지 꽉 채워 표시하고, 넘치면 스크롤 */
+    [data-testid="stFileUploaderDropzone"] > div,
+    [data-testid="stFileUploaderDropzone"] ul,
+    [data-testid="stFileUploader"] [role="list"],
+    [data-testid="stFileUploader"] section > div {
+        max-height: 280px !important;
         overflow-y: auto !important;
     }
 
