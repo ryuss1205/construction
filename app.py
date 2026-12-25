@@ -77,7 +77,7 @@ st.markdown(
 
     /* 업로드된 파일 목록 5줄 이상 한눈에 보이도록 확대 */
     [data-testid="stFileUploader"] section + div {
-        max-height: 320px !important;
+        max-height: 450px !important;
         overflow-y: auto !important;
     }
     [data-testid="stFileUploader"] ul {
