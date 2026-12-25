@@ -238,4 +238,4 @@ def list_saved_notes():
 
 def synthesize_and_merge_note(category: str, existing_md: str, items: list) -> str:
     new_text = ""
-    for i, item in enumerate(items,
+    for i, item in enumerate(items, 1):
