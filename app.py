@@ -121,13 +121,14 @@ def synthesize_and_merge_note(category: str, existing_md: str, items: list) -> s
        - [★ 빈출·공통 핵심]: 여러 자료에서 반복 등장하는 필수 이론, 메커니즘, 원인/대책.
        - [💡 차별화 Kick]: 소수 자료에만 있으나 고득점을 가르는 최신 기준(KCS), 특수 수치, 현장 사례.
     3. 구조: 기술사 표준 목차 준수 (개요 → 분류/원리/메커니즘 → 문제점/원인 → 대책/시공 유의사항 → 결론/현장 제언).
-    4. 시각화 (절대 ASCII 아트/텍스트 선 기호 금지):
-       - 공법, 단면도, 구성도, 메커니즘 도해가 필요한 경우 텍스트 기호(|, ─, ┌, ┘ 등)를 절대 사용하지 마세요.
-       - 대신 깔끔한 2D 기술사 답안지 스케치 스타일의 **SVG 벡터 코드**(` ```svg ... ``` `)로 작성하세요.
-       - SVG 디자인 규칙:
-         * `viewBox="0 0 700 320"` 기준, `width="100%"`, 흰색 배경(`<rect width="100%" height="100%" fill="#ffffff"/>`).
-         * 미니멀 컬러: 검은색(#222222) 실선, 연한 회색(#f0f2f5) 해칭/채움, 포인트 블루(#1d6fa5) 치수선·강조.
-         * 한글 명칭과 치수(`H=3.0m`, `1.8m 간격` 등)는 겹치지 않게 여백을 두고 `font-family="sans-serif"`로 명확히 배치.
+    4. 시각화 (절대 ASCII 아트 및 코드블록 금지):
+       - 텍스트 기호(|, ─, ┌ 등)를 절대 사용하지 마세요.
+       - 반드시 순수 SVG 태그(<svg> ... </svg>)만 본문에 직접 작성하세요.
+       - 중요 규칙:
+         * ```svg 또는 ``` 같은 마크다운 코드 블록 기호를 절대 감싸지 마세요.
+         * <svg>와 </svg> 태그 내부에는 빈 줄(엔터 두 번)을 절대 넣지 마세요.
+         * viewBox="0 0 700 320" 기준, width="100%", 흰 배경(<rect width="100%" height="100%" fill="#ffffff"/>).
+         * 미니멀 컬러: 검은색(#222222) 실선, 연한 회색(#f0f2f5) 채움, 포인트 블루(#1d6fa5) 치수선.
     """
 
     if existing_md:
@@ -142,17 +143,24 @@ def synthesize_and_merge_note(category: str, existing_md: str, items: list) -> s
             temperature=0.2
         )
     )
-    return response.text
+    text = response.text
+    # 1) ```svg ... ``` 또는 ```html ... ``` 코드 블록 껍데기 자동 제거
+    text = re.sub(r"```(?:svg|html|xml)?\s*(<svg[\s\S]*?</svg>)\s*```", r"\1", text, flags=re.IGNORECASE)
+    # 2) <svg> ~ </svg> 내부의 빈 줄(엔터 두 번) 자동 제거 (옵시디언 렌더링 깨짐 방지)
+    def clean_svg(match):
+        svg_block = match.group(0)
+        return "\n".join(line.strip() for line in svg_block.splitlines() if line.strip())
+    text = re.sub(r"<svg[\s\S]*?</svg>", clean_svg, text, flags=re.IGNORECASE)
+    return text
 
 import re
 
 def render_markdown_with_svg(md_text: str):
     """마크다운 안의 ```svg ... ``` 블록을 찾아 실제 벡터 도면 이미지로 렌더링"""
-    parts = re.split(r"(```svg\s*.*?```)", md_text, flags=re.DOTALL)
+    parts = re.split(r"(<svg[\s\S]*?</svg>)", md_text, flags=re.IGNORECASE)
     for part in parts:
-        if part.startswith("```svg"):
-            svg_code = re.sub(r"^```svg\s*|```$", "", part.strip(), flags=re.DOTALL).strip()
-            # 흰 배경 카드 안에 깔끔하게 도면 표시
+        if part.strip().lower().startswith("<svg"):
+            svg_code = part.strip()
             st.markdown(
                 f'<div style="background:#ffffff; padding:16px; border:1px solid #e0e0e0; '
                 f'border-radius:8px; margin:12px 0; text-align:center; overflow-x:auto;">'
