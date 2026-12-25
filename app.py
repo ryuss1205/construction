@@ -121,7 +121,13 @@ def synthesize_and_merge_note(category: str, existing_md: str, items: list) -> s
        - [★ 빈출·공통 핵심]: 여러 자료에서 반복 등장하는 필수 이론, 메커니즘, 원인/대책.
        - [💡 차별화 Kick]: 소수 자료에만 있으나 고득점을 가르는 최신 기준(KCS), 특수 수치, 현장 사례.
     3. 구조: 기술사 표준 목차 준수 (개요 → 분류/원리/메커니즘 → 문제점/원인 → 대책/시공 유의사항 → 결론/현장 제언).
-    4. 시각화: 마크다운 표(Table) 및 답안지용 미니멀 도해/단면도 스케치 아이디어 필수 포함.
+    4. 시각화 (절대 ASCII 아트/텍스트 선 기호 금지):
+       - 공법, 단면도, 구성도, 메커니즘 도해가 필요한 경우 텍스트 기호(|, ─, ┌, ┘ 등)를 절대 사용하지 마세요.
+       - 대신 깔끔한 2D 기술사 답안지 스케치 스타일의 **SVG 벡터 코드**(` ```svg ... ``` `)로 작성하세요.
+       - SVG 디자인 규칙:
+         * `viewBox="0 0 700 320"` 기준, `width="100%"`, 흰색 배경(`<rect width="100%" height="100%" fill="#ffffff"/>`).
+         * 미니멀 컬러: 검은색(#222222) 실선, 연한 회색(#f0f2f5) 해칭/채움, 포인트 블루(#1d6fa5) 치수선·강조.
+         * 한글 명칭과 치수(`H=3.0m`, `1.8m 간격` 등)는 겹치지 않게 여백을 두고 `font-family="sans-serif"`로 명확히 배치.
     """
 
     if existing_md:
@@ -138,6 +144,24 @@ def synthesize_and_merge_note(category: str, existing_md: str, items: list) -> s
     )
     return response.text
 
+import re
+
+def render_markdown_with_svg(md_text: str):
+    """마크다운 안의 ```svg ... ``` 블록을 찾아 실제 벡터 도면 이미지로 렌더링"""
+    parts = re.split(r"(```svg\s*.*?```)", md_text, flags=re.DOTALL)
+    for part in parts:
+        if part.startswith("```svg"):
+            svg_code = re.sub(r"^```svg\s*|```$", "", part.strip(), flags=re.DOTALL).strip()
+            # 흰 배경 카드 안에 깔끔하게 도면 표시
+            st.markdown(
+                f'<div style="background:#ffffff; padding:16px; border:1px solid #e0e0e0; '
+                f'border-radius:8px; margin:12px 0; text-align:center; overflow-x:auto;">'
+                f'{svg_code}</div>',
+                unsafe_allow_html=True
+            )
+        elif part.strip():
+            st.markdown(part)
+            
 # ---------------- 메인 UI (2개 탭) ----------------
 tab_upload, tab_vault = st.tabs(["📤 자료 추가 및 자동 누적", "📂 내 노트 보관함 (열람·편집)"])
 
@@ -191,7 +215,7 @@ with tab_vault:
         col_view, col_edit = st.columns(2)
         with col_view:
             st.markdown("### 👁️ 미리보기")
-            st.markdown(current_content)
+            render_markdown_with_svg(current_content)
 
         with col_edit:
             st.markdown("### ✏️ 직접 편집 (수정 후 저장)")
