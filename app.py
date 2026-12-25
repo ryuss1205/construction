@@ -760,9 +760,9 @@ with tab_index:
         st.info("아직 저장된 노트가 없습니다. '자료 업로드' 탭에서 자료를 추가해 주세요.")
     else:
         tree = {}
-        for f in index_files:
-            maj, mid, min_name = parse_level(f.path)
-            tree.setdefault(maj, {}).setdefault(mid, []).append((min_name, f.path))
+        for f in saved_files:
+            maj, mid, min_name = parse_level(f["path"])
+            tree.setdefault(maj, {}).setdefault(mid, []).append((min_name, f["path"]))
 
         for maj in sorted(tree.keys()):
             mid_dict = tree[maj]
