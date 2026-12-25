@@ -98,6 +98,10 @@ def save_note_to_github(path: str, content: str, sha: str = None, message: str =
     else:
         repo.create_file(path, message, content)
 
+def delete_note_from_github(path: str, sha: str, message: str = "Delete master note"):
+    """GitHub master_notes 폴더에서 지정된 .md 파일 삭제"""
+    repo.delete_file(path, message, sha)
+    
 def list_saved_notes():
     """GitHub master_notes 폴더 내 저장된 .md 파일 목록 반환"""
     try:
@@ -233,22 +237,44 @@ with tab_vault:
                 height=500,
                 label_visibility="collapsed"
             )
-            c1, c2 = st.columns(2)
+c1, c2, c3 = st.columns(3)
             with c1:
-                if st.button("💾 수정 내용 GitHub에 저장", use_container_width=True):
+                if st.button("💾 수정 저장", use_container_width=True):
                     save_note_to_github(
                         target_file.path,
                         edited_content,
                         target_file.sha,
                         message=f"Manual edit: {selected_name}"
                     )
-                    st.success("저장 완료! 새로고침하면 미리보기에 반영됩니다.")
+                    st.success("저장 완료!")
                     st.rerun()
             with c2:
                 st.download_button(
-                    label="📥 현재 파일(.md) 다운로드",
+                    label="📥 .md 다운로드",
                     data=edited_content.encode("utf-8"),
                     file_name=selected_name,
                     mime="text/markdown",
                     use_container_width=True
                 )
+            with c3:
+                if st.button("🗑️ 노트 삭제", use_container_width=True):
+                    st.session_state["confirm_delete_file"] = selected_name
+
+            # 삭제 재확인 경고창
+            if st.session_state.get("confirm_delete_file") == selected_name:
+                st.warning(f"⚠️ **'{selected_name}'** 파일을 정말 삭제하시겠습니까? (GitHub에서도 삭제됩니다)")
+                dc1, dc2 = st.columns(2)
+                with dc1:
+                    if st.button("✅ 예, 삭제합니다", type="primary", use_container_width=True):
+                        delete_note_from_github(
+                            target_file.path,
+                            target_file.sha,
+                            message=f"Delete note: {selected_name}"
+                        )
+                        st.session_state["confirm_delete_file"] = None
+                        st.success(f"'{selected_name}' 삭제 완료!")
+                        st.rerun()
+                with dc2:
+                    if st.button("❌ 취소", use_container_width=True):
+                        st.session_state["confirm_delete_file"] = None
+                        st.rerun()
