@@ -360,10 +360,10 @@ def list_trash_files():
 def cleanup_expired_trash():
     now = datetime.now()
     for tf in list_trash_files():
-        del_date, _ = decode_trash_info(tf.name)
+        del_date, _ = decode_trash_info(tf["name"])
         if del_date and (now - del_date) >= timedelta(days=TRASH_RETENTION_DAYS):
             try:
-                repo.delete_file(tf.path, f"Auto-purge after {TRASH_RETENTION_DAYS} days: {tf.name}", tf.sha)
+                repo.delete_file(tf.path, f"Auto-purge after {TRASH_RETENTION_DAYS} days: {tf["name"]}", tf.sha)
             except GithubException:
                 pass
 
@@ -804,7 +804,7 @@ with tab_vault:
             q_lower = search_query.lower()
             filtered_files = [
                 f for f in saved_files
-                if q_lower in f["path"].lower() or q_lower in f.decoded_content.decode("utf-8").lower()
+                if q_lower in f["path"].lower() or q_lower in f["content"].lower()
             ]
         else:
             filtered_files = saved_files
@@ -812,7 +812,7 @@ with tab_vault:
         if not filtered_files:
             st.warning(f"'{search_query}' 키워드가 포함된 노트를 찾을 수 없습니다.")
         else:
-            parsed = [(f, *parse_level(f.path)) for f in filtered_files]
+            parsed = [(f, *parse_level(f["path"])) for f in filtered_files]
             col_list, col_content = st.columns([1.25, 3.1], gap="large")
 
             with col_list:
@@ -856,7 +856,7 @@ with tab_vault:
                 st.markdown("<hr style='margin: 0.6rem 0;'>", unsafe_allow_html=True)
                 st.markdown(f'<div class="sidebar-label">소분류 ({len(mid_files)})</div>', unsafe_allow_html=True)
 
-                mid_paths = [f.path for f in mid_files]
+                mid_paths = [f["path"] for f in mid_files]
                 if "selected_note_path" not in st.session_state or st.session_state["selected_note_path"] not in mid_paths:
                     st.session_state["selected_note_path"] = mid_paths[0]
                 if "edit_mode" not in st.session_state:
@@ -864,23 +864,23 @@ with tab_vault:
 
                 for f in mid_files:
                     minor_name = f["name"].replace(".md", "")
-                    is_selected = (st.session_state["selected_note_path"] == f.path)
+                    is_selected = (st.session_state["selected_note_path"] == f["path"])
                     if st.button(
                         minor_name,
-                        key=f"note_btn_{f.path}",
+                        key=f"note_btn_{f["path"]}",
                         type="primary" if is_selected else "secondary",
                         use_container_width=True
                     ):
-                        st.session_state["selected_note_path"] = f.path
+                        st.session_state["selected_note_path"] = f["path"]
                         st.session_state["edit_mode"] = False
                         st.session_state["confirm_delete_file"] = None
                         st.rerun()
 
             with col_content:
                 selected_path = st.session_state["selected_note_path"]
-                target_file = next(f for f in mid_files if f.path == selected_path)
-                major_lbl, mid_lbl, minor_lbl = parse_level(target_file.path)
-                current_content = target_file.decoded_content.decode("utf-8")
+                target_file = next(f for f in mid_files if f["path"] == selected_path)
+                major_lbl, mid_lbl, minor_lbl = parse_level(target_file["path"])
+                current_content = target_file["content"]
 
                 top_c1, top_c2, top_c3 = st.columns([3.0, 0.9, 0.9])
                 with top_c1:
@@ -929,7 +929,7 @@ with tab_vault:
                     with ec1:
                         if st.button("저장", type="primary", use_container_width=True):
                             save_note_to_github(
-                                target_file.path,
+                                target_file["path"],
                                 edited_content,
                                 target_file["sha"],
                                 message=f"Manual edit: {selected_path}"
@@ -941,7 +941,7 @@ with tab_vault:
                         st.download_button(
                             label="다운로드 (.md)",
                             data=edited_content.encode("utf-8"),
-                            file_name=target_file.name,
+                            file_name=target_file["name"],
                             mime="text/markdown",
                             use_container_width=True
                         )
@@ -967,7 +967,7 @@ with tab_trash:
         st.markdown("---")
         now = datetime.now()
         for tf in t_files:
-            del_date, orig_path = decode_trash_info(tf.name)
+            del_date, orig_path = decode_trash_info(tf["name"])
             orig_rel = orig_path.replace(f"{NOTES_FOLDER}/", "")
             if del_date:
                 days_left = max(0, TRASH_RETENTION_DAYS - (now - del_date).days)
@@ -979,13 +979,13 @@ with tab_trash:
             with tc1:
                 st.markdown(f"**{orig_rel}**  \n<span style='color:#6b7280; font-size:0.84rem;'>{meta_txt}</span>", unsafe_allow_html=True)
             with tc2:
-                if st.button("복구", key=f"restore_{tf.name}", type="primary", use_container_width=True):
+                if st.button("복구", key=f"restore_{tf["name"]}", type="primary", use_container_width=True):
                     restored = restore_from_trash(tf)
                     st.toast(f"복구 완료: {restored}")
                     st.rerun()
             with tc3:
-                if st.button("영구 삭제", key=f"purge_{tf.name}", type="secondary", use_container_width=True):
-                    repo.delete_file(tf.path, f"Permanent delete: {tf.name}", tf.sha)
+                if st.button("영구 삭제", key=f"purge_{tf["name"]}", type="secondary", use_container_width=True):
+                    repo.delete_file(tf["path"], f"Permanent delete: {tf["name"]}", tf["sha"])
                     st.toast(f"영구 삭제 완료: {orig_rel}")
                     st.rerun()
             st.markdown("<hr style='margin: 0.4rem 0; border-top: 1px solid #f1f5f9;'>", unsafe_allow_html=True)
