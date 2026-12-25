@@ -1,53 +1,74 @@
 import os
 import json
+import time
 import tempfile
 import streamlit as st
+from github import Github, GithubException
 from google import genai
 from google.genai import types
 
-# 페이지 기본 설정
-st.set_page_config(page_title="시공기술사 서브노트 자동 통합기", layout="wide")
-st.title("🏗️ 시공기술사 서브노트 자동 분류 & 마스터 노트 생성기")
-st.caption("PDF, JPG, PNG 파일을 주제 상관없이 드래그 앤 드롭하면 자동 분류 후 [빈출 핵심 + 차별화 Kick] 노트로 통합합니다.")
+st.set_page_config(page_title="시공기술사 마스터 노트 누적 시스템", layout="wide")
+st.title("🏗️ 시공기술사 마스터 노트 자동 누적 & 보관함")
 
-# 사이드바: API 키 입력
+# ---------------- 사이드바 로그인 ----------------
 with st.sidebar:
-    st.header("설정")
-    api_key = st.text_input("Gemini API Key", type="password", value=os.getenv("GEMINI_API_KEY", ""))
+    st.header("로그인")
+    user_pw = st.text_input("비밀번호 입력", type="password")
     st.markdown("---")
-    st.markdown("**동작 방식**\n1. 무작위 파일 업로드\n2. 공종/주제별 자동 분류\n3. 공통 핵심 + 차별화 Kick 융합\n4. 마스터 노트(`.md`) 다운로드")
+    st.markdown("**기능 안내**\n- **탭1:** 자료 업로드 → 기존 노트에 자동 누적 병합\n- **탭2:** 공종별 폴더(GitHub) 열람·직접 편집·다운로드")
 
-if not api_key:
-    st.warning("좌측 사이드바에 Gemini API Key를 입력하거나 환경변수(`GEMINI_API_KEY`)를 설정하세요.")
+correct_pw = st.secrets.get("APP_PASSWORD", "")
+if not correct_pw or user_pw != correct_pw:
+    st.info("좌측 사이드바에 비밀번호를 입력하세요.")
     st.stop()
 
-client = genai.Client(api_key=api_key)
+# API 및 GitHub 연결
+client = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
+gh = Github(st.secrets["GITHUB_TOKEN"])
+repo = gh.get_repo(st.secrets["GITHUB_REPO"])
+NOTES_FOLDER = "master_notes"
+
+# ---------------- 헬퍼 함수 (503/429 자동 재시도 포함) ----------------
+def call_gemini_with_retry(contents, config, model="gemini-3.5-flash-lite", max_retries=4):
+    """503(서버 혼잡) 또는 429(요청 제한) 오류 발생 시 자동으로 대기 후 재시도"""
+    for attempt in range(max_retries):
+        try:
+            return client.models.generate_content(
+                model=model,
+                contents=contents,
+                config=config
+            )
+        except Exception as e:
+            err_msg = str(e)
+            if any(code in err_msg for code in ["503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED"]):
+                wait_sec = 6 * (attempt + 1)
+                if attempt < max_retries - 1:
+                    st.toast(f"⏳ AI 서버 일시 혼잡({wait_sec}초 대기 후 자동 재시도 {attempt+1}/{max_retries})")
+                    time.sleep(wait_sec)
+                    continue
+            raise e
 
 def upload_to_gemini(uploaded_file):
-    """Streamlit 업로드 파일을 임시 파일로 저장 후 Gemini File API에 업로드"""
     suffix = os.path.splitext(uploaded_file.name)[1]
     with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
         tmp.write(uploaded_file.getvalue())
         tmp_path = tmp.name
     try:
-        gemini_file = client.files.upload(file=tmp_path)
-        return gemini_file
+        return client.files.upload(file=tmp_path)
     finally:
         if os.path.exists(tmp_path):
             os.remove(tmp_path)
 
 def analyze_and_classify(gemini_file, filename: str) -> dict:
-    """개별 파일의 내용을 추출하고 건축시공기술사 카테고리/주제 자동 분류"""
     prompt = """
-    이 자료(시공기술사 서브노트 PDF/이미지)의 내용을 분석하여 반드시 아래 JSON 형식으로만 응답하세요.
+    이 자료(시공기술사 서브노트 PDF/이미지)를 분석하여 반드시 아래 JSON 형식으로만 응답하세요.
     {
-      "category": "대분류 공종 (예: 토공사, 기초공사, 철근콘크리트공사, 철골공사, 방수/방습공사, 마감공사, 가설/공정/품질관리 등 중 택1)",
-      "sub_topic": "세부 핵심 주제명 (예: 매스콘크리트 온도균열, 흙막이 계측관리 등)",
-      "key_points": "자료 내 모든 핵심 키워드, 수치, 기준(KCS), 원인, 대책, 도식화된 내용을 누락 없이 명사형·개조식으로 상세 추출"
+      "category": "대분류 공종 (예: 토공사, 기초공사, 철근콘크리트공사, 철골공사, 방수공사, 마감공사, 가설공정품질 중 택1)",
+      "sub_topic": "세부 핵심 주제명",
+      "key_points": "자료 내 핵심 키워드, 수치, 기준(KCS), 원인, 대책, 도식 내용을 명사형·개조식으로 상세 추출"
     }
     """
-    response = client.models.generate_content(
-        model="gemini-3.5-flash-lite",
+    response = call_gemini_with_retry(
         contents=[gemini_file, prompt],
         config=types.GenerateContentConfig(
             response_mime_type="application/json",
@@ -55,41 +76,60 @@ def analyze_and_classify(gemini_file, filename: str) -> dict:
         )
     )
     result = json.loads(response.text)
-    # Gemini가 리스트([{...}, {...}])로 반환하면 첫 번째 항목만 꺼내어 딕셔너리로 변환
     if isinstance(result, list):
         result = result[0] if len(result) > 0 else {}
     result["filename"] = filename
     return result
 
-def synthesize_master_note(category: str, items: list) -> str:
-    """같은 카테고리로 묶인 자료들을 [중복 핵심 + 차별화 Kick]으로 융합"""
-    combined_text = ""
+def get_existing_note(category: str):
+    """GitHub master_notes 폴더에서 기존 마스터 노트 불러오기"""
+    safe_name = category.replace("/", "_").replace(" ", "")
+    path = f"{NOTES_FOLDER}/{safe_name}.md"
+    try:
+        file_content = repo.get_contents(path)
+        return file_content.decoded_content.decode("utf-8"), file_content.sha, path
+    except GithubException:
+        return "", None, path
+
+def save_note_to_github(path: str, content: str, sha: str = None, message: str = "Update master note"):
+    """GitHub master_notes 폴더에 생성 또는 덮어쓰기 저장"""
+    if sha:
+        repo.update_file(path, message, content, sha)
+    else:
+        repo.create_file(path, message, content)
+
+def list_saved_notes():
+    """GitHub master_notes 폴더 내 저장된 .md 파일 목록 반환"""
+    try:
+        contents = repo.get_contents(NOTES_FOLDER)
+        return [c for c in contents if c.name.endswith(".md")]
+    except GithubException:
+        return []
+
+def synthesize_and_merge_note(category: str, existing_md: str, items: list) -> str:
+    new_text = ""
     for i, item in enumerate(items, 1):
-        combined_text += f"\n### [자료 {i}: {item['filename']} | 세부주제: {item['sub_topic']}]\n{item['key_points']}\n"
+        new_text += f"\n### [신규 자료 {i}: {item['filename']} | 세부주제: {item['sub_topic']}]\n{item['key_points']}\n"
 
     system_instruction = """
     당신은 건축시공기술사 수석 합격자이자 채점위원 수준의 멘토입니다.
-    제공된 동일 카테고리의 여러 서브노트 분석 데이터를 교차 검증하여 시험장에서 즉시 현출 가능한 '최적 마스터 답안노트'를 작성하세요.
+    [기존 마스터 노트]가 있다면 절대로 핵심 내용을 삭제하지 말고, [신규 추가 자료]를 교차 분석해 통합·업그레이드하세요.
 
-    [핵심 작성 원칙]
-    1. 문체: 서술형 금지. 반드시 명사형 종결, 개조식, 핵심 키워드·수치 중심 압축.
+    [작성 원칙]
+    1. 문체: 서술형 금지. 명사형 종결, 개조식, 핵심 키워드·수치 중심 압축.
     2. 융합 전략:
-       - [★ 빈출·공통 핵심]: 다수 자료에서 공통으로 중복 등장하는 필수 이론, 메커니즘, 원인/대책.
-       - [💡 차별화 Kick]: 소수(1~2개) 자료에만 등장하지만 고득점을 가르는 최신 기준(KCS), 특수 수치, 현장 적용 사례, 차별화 아이템.
+       - [★ 빈출·공통 핵심]: 여러 자료에서 반복 등장하는 필수 이론, 메커니즘, 원인/대책.
+       - [💡 차별화 Kick]: 소수 자료에만 있으나 고득점을 가르는 최신 기준(KCS), 특수 수치, 현장 사례.
     3. 구조: 기술사 표준 목차 준수 (개요 → 분류/원리/메커니즘 → 문제점/원인 → 대책/시공 유의사항 → 결론/현장 제언).
-    4. 시각화 가이드: 암기 효율을 높이기 위한 '마크다운 비교 표(Table)'와 답안지에 그릴 수 있는 '미니멀 도해/단면도 스케치 아이디어' 반드시 포함.
+    4. 시각화: 마크다운 표(Table) 및 답안지용 미니멀 도해/단면도 스케치 아이디어 필수 포함.
     """
 
-    prompt = f"""
-    [통합 카테고리]: {category}
-    [포함된 자료 수]: {len(items)}건
+    if existing_md:
+        prompt = f"[카테고리]: {category}\n\n[기존 마스터 노트]\n{existing_md}\n\n[신규 추가 자료]\n{new_text}\n\n기존 노트와 신규 자료를 통합해 더 완성도 높은 마스터 노트로 업데이트하세요."
+    else:
+        prompt = f"[카테고리]: {category}\n\n[신규 자료]\n{new_text}\n\n이 카테고리의 최초 마스터 노트를 작성하세요."
 
-    아래 자료들을 교차 분석하여 '{category}' 분야의 통합 마스터 답안노트를 작성하세요.
-    {combined_text}
-    """
-
-    response = client.models.generate_content(
-        model="gemini-3.5-flash-lite",
+    response = call_gemini_with_retry(
         contents=prompt,
         config=types.GenerateContentConfig(
             system_instruction=system_instruction,
@@ -98,54 +138,85 @@ def synthesize_master_note(category: str, items: list) -> str:
     )
     return response.text
 
-# 파일 드래그 앤 드롭 업로더
-uploaded_files = st.file_uploader(
-    "서브노트 파일 업로드 (PDF, JPG, PNG 다중 선택/드래그 앤 드롭 가능)",
-    type=["pdf", "jpg", "jpeg", "png"],
-    accept_multiple_files=True
-)
+# ---------------- 메인 UI (2개 탭) ----------------
+tab_upload, tab_vault = st.tabs(["📤 자료 추가 및 자동 누적", "📂 내 노트 보관함 (열람·편집)"])
 
-if uploaded_files and st.button("🚀 자동 분류 및 마스터 노트 통합 시작"):
-    categories = {}
-    progress_bar = st.progress(0)
-    status_text = st.empty()
-
-    # 1단계: 파일별 인식 및 자동 분류
-    for idx, file in enumerate(uploaded_files):
-        status_text.text(f"[{idx+1}/{len(uploaded_files)}] '{file.name}' 분석 및 공종 분류 중...")
-        g_file = upload_to_gemini(file)
-        analysis = analyze_and_classify(g_file, file.name)
-        
-        cat = analysis.get("category", "기타/미분류")
-        if cat not in categories:
-            categories[cat] = []
-        categories[cat].append(analysis)
-        
-        # 임시 업로드된 Gemini 파일 정리 (용량 관리)
-        client.files.delete(name=g_file.name)
-        progress_bar.progress((idx + 1) / len(uploaded_files))
-
-    status_text.text("카테고리별 [빈출 핵심 + 차별화 Kick] 통합 마스터 노트 생성 중...")
-
-    # 2단계: 카테고리별 마스터 노트 생성
-    st.success(f"총 {len(uploaded_files)}개 파일 → {len(categories)}개 카테고리로 자동 분류 완료!")
-    
-    full_export_md = "# 건축시공기술사 통합 마스터 답안노트\n\n"
-    tabs = st.tabs(list(categories.keys()))
-
-    for tab, (cat, items) in zip(tabs, categories.items()):
-        with tab:
-            st.caption(f"포함된 파일: {', '.join([x['filename'] for x in items])}")
-            with st.spinner(f"'{cat}' 마스터 노트 융합 중..."):
-                master_md = synthesize_master_note(cat, items)
-                st.markdown(master_md)
-                full_export_md += f"\n---\n## {cat}\n\n{master_md}\n"
-
-    # 전체 결과 다운로드 버튼
-    st.download_button(
-        label="📥 전체 마스터 노트(.md) 다운로드",
-        data=full_export_md.encode("utf-8"),
-        file_name="시공기술사_마스터노트.md",
-        mime="text/markdown"
+# [탭 1] 업로드 및 누적 병합
+with tab_upload:
+    st.subheader("서브노트 추가 업로드")
+    uploaded_files = st.file_uploader(
+        "PDF, JPG, PNG 파일 드래그 앤 드롭 (기존 공종 노트와 자동 병합됩니다)",
+        type=["pdf", "jpg", "jpeg", "png"],
+        accept_multiple_files=True
     )
-    status_text.empty()
+
+    if uploaded_files and st.button("🚀 분석 및 기존 노트에 누적 병합"):
+        categories = {}
+        progress_bar = st.progress(0)
+        status_text = st.empty()
+
+        for idx, file in enumerate(uploaded_files):
+            status_text.text(f"[{idx+1}/{len(uploaded_files)}] '{file.name}' 분석 및 분류 중...")
+            g_file = upload_to_gemini(file)
+            analysis = analyze_and_classify(g_file, file.name)
+            cat = analysis.get("category", "기타_미분류")
+            categories.setdefault(cat, []).append(analysis)
+            client.files.delete(name=g_file.name)
+            progress_bar.progress((idx + 1) / len(uploaded_files))
+
+        for cat, items in categories.items():
+            status_text.text(f"'{cat}' 기존 노트 확인 및 신규 자료 누적 병합 중...")
+            existing_md, sha, path = get_existing_note(cat)
+            merged_md = synthesize_and_merge_note(cat, existing_md, items)
+            save_note_to_github(path, merged_md, sha, message=f"Merge {len(items)} files into {cat}")
+            st.success(f"✅ `{path}` 저장/업데이트 완료! ({len(items)}건 누적 반영)")
+
+        status_text.empty()
+        st.info("이제 상단의 **'📂 내 노트 보관함'** 탭에서 누적된 결과를 확인하고 직접 편집할 수 있습니다.")
+
+# [탭 2] 보관함 (폴더 열람, 직접 편집, 다운로드)
+with tab_vault:
+    st.subheader("공종별 누적 마스터 노트 관리")
+    saved_files = list_saved_notes()
+
+    if not saved_files:
+        st.warning("아직 저장된 마스터 노트가 없습니다. 첫 번째 탭에서 자료를 업로드해 보세요.")
+    else:
+        file_names = [f.name for f in saved_files]
+        selected_name = st.selectbox("열람/편집할 공종 노트 선택", file_names)
+        target_file = next(f for f in saved_files if f.name == selected_name)
+
+        current_content = target_file.decoded_content.decode("utf-8")
+
+        col_view, col_edit = st.columns(2)
+        with col_view:
+            st.markdown("### 👁️ 미리보기")
+            st.markdown(current_content)
+
+        with col_edit:
+            st.markdown("### ✏️ 직접 편집 (수정 후 저장)")
+            edited_content = st.text_area(
+                "마크다운 원문 편집",
+                value=current_content,
+                height=500,
+                label_visibility="collapsed"
+            )
+            c1, c2 = st.columns(2)
+            with c1:
+                if st.button("💾 수정 내용 GitHub에 저장", use_container_width=True):
+                    save_note_to_github(
+                        target_file.path,
+                        edited_content,
+                        target_file.sha,
+                        message=f"Manual edit: {selected_name}"
+                    )
+                    st.success("저장 완료! 새로고침하면 미리보기에 반영됩니다.")
+                    st.rerun()
+            with c2:
+                st.download_button(
+                    label="📥 현재 파일(.md) 다운로드",
+                    data=edited_content.encode("utf-8"),
+                    file_name=selected_name,
+                    mime="text/markdown",
+                    use_container_width=True
+                )
