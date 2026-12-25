@@ -298,6 +298,7 @@ def synthesize_and_merge_note(category: str, existing_md: str, items: list) -> s
     return text
 
 # [탭 2] 보관함 (키워드 검색 + 좌측 목록 / 우측 미리보기 + 상단 편집 버튼)
+tab_upload, tab_vault = st.tabs(["자료 업로드", "노트 보관함"])
 with tab_vault:
     saved_files = list_saved_notes()
 
