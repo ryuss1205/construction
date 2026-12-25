@@ -81,7 +81,7 @@ st.markdown(
         overflow-y: auto !important;
     }
     [data-testid="stFileUploader"] ul {
-        max-height: 320px !important;
+        max-height: 450px !important;
         overflow-y: auto !important;
     }
 
