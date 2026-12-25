@@ -756,8 +756,7 @@ with tab_index:
     st.markdown("#### 업로드 자료 전체 목차")
     st.caption("항목 앞의 화살표/박스를 눌러 접고 펼칠 수 있으며, 대·중·소 버튼을 클릭하면 이동 확인 팝업이 뜹니다.")
 
-    for f in saved_files:
-    if not index_files:
+    if not saved_files:
         st.info("아직 저장된 노트가 없습니다. '자료 업로드' 탭에서 자료를 추가해 주세요.")
     else:
         tree = {}
