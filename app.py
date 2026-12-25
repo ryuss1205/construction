@@ -63,71 +63,28 @@ st.markdown(
 
     /* 파일 업로드(드래그 앤 드롭) 바깥 영역 */
     [data-testid="stFileUploaderDropzone"] {
-        min-height: 290px;
-        padding: 20px 24px;
-        border: 1.5px dashed #cbd5e1;
-        border-radius: 12px;
-        background-color: #f8fafc;
-        align-items: flex-start;
+        min-height: 290px !important;
+        max-height: 320px !important;
+        padding: 20px 24px !important;
+        border: 1.5px dashed #cbd5e1 !important;
+        border-radius: 12px !important;
+        background-color: #f8fafc !important;
+        align-items: flex-start !important;
+        overflow-y: auto !important;
         transition: all 0.15s ease;
     }
     [data-testid="stFileUploaderDropzone"]:hover {
-        background-color: #f1f5f9;
-        border-color: #334155;
+        background-color: #f1f5f9 !important;
+        border-color: #334155 !important;
     }
 
-    /* 안쪽 파일 칩 목록을 5줄 높이(약 280px)까지 꽉 채워 표시하고, 넘치면 스크롤 */
-    [data-testid="stFileUploaderDropzone"] > div,
-    [data-testid="stFileUploaderDropzone"] ul,
-    [data-testid="stFileUploader"] [role="list"],
+    /* 안쪽 모든 숨겨진 목록 래퍼의 높이 제한(2.5줄 잘림) 강제 해제 */
+    [data-testid="stFileUploaderDropzone"] * {
+        max-height: none !important;
+    }
     [data-testid="stFileUploader"] section > div {
-        max-height: 280px !important;
-        overflow-y: auto !important;
-    }
-
-    .stButton > button, .stDownloadButton > button {
-        border-radius: 8px;
-        font-weight: 500;
-        font-size: 0.88rem;
-        border: 1px solid #e5e7eb;
-        transition: all 0.15s ease;
-    }
-    .stButton > button[kind="primary"] {
-        background-color: #111827;
-        border-color: #111827;
-        color: #ffffff;
-    }
-    .stButton > button[kind="primary"]:hover {
-        background-color: #374151;
-        border-color: #374151;
-    }
-    .stButton > button[kind="secondary"] {
-        background-color: #ffffff;
-        color: #374151;
-    }
-    .stButton > button[kind="secondary"]:hover {
-        background-color: #f9fafb;
-        border-color: #9ca3af;
-        color: #111827;
-    }
-
-    .sidebar-label {
-        font-size: 0.78rem;
-        font-weight: 600;
-        text-transform: uppercase;
-        letter-spacing: 0.06em;
-        color: #6b7280;
-        margin-bottom: 0.6rem;
-    }
-
-    .svg-card {
-        background: #ffffff;
-        border: 1px solid #e5e7eb;
-        border-radius: 10px;
-        padding: 18px;
-        margin: 14px 0;
-        text-align: center;
-        overflow-x: auto;
+        max-height: none !important;
+        overflow: visible !important;
     }
     </style>
     """,
