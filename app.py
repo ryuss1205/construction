@@ -88,7 +88,7 @@ st.markdown(
         border-color: #334155 !important;
     }
 
-    /* 기본 바둑판 칩 목록 숨기기 (아래 커스텀 1줄 리스트로 대체) */
+    /* 기본 바둑판 칩 목록 숨기기 */
     [data-testid="stFileUploader"] section + div,
     [data-testid="stFileUploader"] ul {
         display: none !important;
@@ -234,44 +234,7 @@ STANDARD_CATEGORIES = [
     "09_마감_특수",
 ]
 
-# ---------------- 공통 헬퍼 함수 ----------------
-def call_gemini_with_retry(contents, config, model="gemini-3.5-flash-lite", max_retries=4):
-    for attempt in range(max_retries):
-        try:
-            return client.models.generate_content(
-                model=model,
-                contents=contents,
-                config=config
-            )
-        except Exception as e:
-            err_msg = str(e)
-            if any(code in err_msg for code in ["503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED"]):
-                wait_sec = 6 * (attempt + 1)
-                if attempt < max_retries - 1:
-                    st.toast(f"서버 혼잡으로 {wait_sec}초 후 재시도합니다 ({attempt+1}/{max_retries})")
-                    time.sleep(wait_sec)
-                    continue
-            raise e
-
-def sanitize_filename(name: str) -> str:
-    name = re.sub(r'[\\/*?:"<>|]+', "", name).strip()
-    name = re.sub(r"\s+", "_", name)
-    return name[:50] if name else "미분류_주제"
-
-def get_file_from_github(path: str):
-    try:
-        file_content = repo.get_contents(path)
-        return file_content.decoded_content.decode("utf-8"), file_content.sha
-    except GithubException:
-        return "", None
-
-def save_note_to_github(path: str, content: str, sha: str = None, message: str = "Update file"):
-    if sha:
-        repo.update_file(path, message, content, sha)
-    else:
-        repo.create_file(path, message, content)
-    clear_github_cache()
-    
+# ---------------- 캐시 기반 GitHub 조회 (속도 최적화) ----------------
 @st.cache_data(ttl=300, show_spinner=False)
 def list_saved_notes_cached():
     results = []
@@ -317,6 +280,44 @@ def clear_github_cache():
     list_saved_notes_cached.clear()
     list_trash_files_cached.clear()
 
+# ---------------- 공통 헬퍼 함수 ----------------
+def call_gemini_with_retry(contents, config, model="gemini-3.5-flash-lite", max_retries=4):
+    for attempt in range(max_retries):
+        try:
+            return client.models.generate_content(
+                model=model,
+                contents=contents,
+                config=config
+            )
+        except Exception as e:
+            err_msg = str(e)
+            if any(code in err_msg for code in ["503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED"]):
+                wait_sec = 6 * (attempt + 1)
+                if attempt < max_retries - 1:
+                    st.toast(f"서버 혼잡으로 {wait_sec}초 후 재시도합니다 ({attempt+1}/{max_retries})")
+                    time.sleep(wait_sec)
+                    continue
+            raise e
+
+def sanitize_filename(name: str) -> str:
+    name = re.sub(r'[\\/*?:"<>|]+', "", name).strip()
+    name = re.sub(r"\s+", "_", name)
+    return name[:50] if name else "미분류_주제"
+
+def get_file_from_github(path: str):
+    try:
+        file_content = repo.get_contents(path)
+        return file_content.decoded_content.decode("utf-8"), file_content.sha
+    except GithubException:
+        return "", None
+
+def save_note_to_github(path: str, content: str, sha: str = None, message: str = "Update file"):
+    if sha:
+        repo.update_file(path, message, content, sha)
+    else:
+        repo.create_file(path, message, content)
+    clear_github_cache()
+
 def parse_level(path: str):
     parts = path.replace(f"{NOTES_FOLDER}/", "").split("/")
     if len(parts) >= 3:
@@ -343,40 +344,41 @@ def decode_trash_info(trash_name: str):
 
 def move_to_trash(target_files: list, label: str):
     for f in target_files:
-        content = f["content"]
-        trash_path = encode_trash_name(f.path)
+        trash_path = encode_trash_name(f["path"])
         _, existing_sha = get_file_from_github(trash_path)
-        save_note_to_github(trash_path, content, existing_sha, message=f"Move to trash ({label}): {f.path}")
-        repo.delete_file(f.path, f"Trash deleted ({label}): {f.path}", f.sha)
+        if existing_sha:
+            repo.update_file(trash_path, f"Move to trash ({label}): {f['path']}", f["content"], existing_sha)
+        else:
+            repo.create_file(trash_path, f"Move to trash ({label}): {f['path']}", f["content"])
+        repo.delete_file(f["path"], f"Trash deleted ({label}): {f['path']}", f["sha"])
     clear_github_cache()
-    
-def list_trash_files():
-    try:
-        items = repo.get_contents(TRASH_FOLDER)
-        return sorted([c for c in items if c.name.endswith(".md")], key=lambda x: x.name, reverse=True)
-    except GithubException:
-        return []
 
 def cleanup_expired_trash():
     now = datetime.now()
-    for tf in list_trash_files():
+    deleted_any = False
+    for tf in list_trash_files_cached():
         del_date, _ = decode_trash_info(tf["name"])
         if del_date and (now - del_date) >= timedelta(days=TRASH_RETENTION_DAYS):
             try:
-                repo.delete_file(tf.path, f"Auto-purge after {TRASH_RETENTION_DAYS} days: {tf["name"]}", tf.sha)
+                repo.delete_file(tf["path"], f"Auto-purge after {TRASH_RETENTION_DAYS} days: {tf['name']}", tf["sha"])
+                deleted_any = True
             except GithubException:
                 pass
+    if deleted_any:
+        clear_github_cache()
 
-def restore_from_trash(trash_file):
-    _, orig_path = decode_trash_info(trash_file.name)
-    content = trash_file.decoded_content.decode("utf-8")
+def restore_from_trash(trash_file: dict):
+    _, orig_path = decode_trash_info(trash_file["name"])
     _, existing_sha = get_file_from_github(orig_path)
-    save_note_to_github(orig_path, content, existing_sha, message=f"Restore from trash: {orig_path}")
-    repo.delete_file(trash_file.path, f"Removed from trash after restore: {trash_file.name}", trash_file.sha)
+    if existing_sha:
+        repo.update_file(orig_path, f"Restore from trash: {orig_path}", trash_file["content"], existing_sha)
+    else:
+        repo.create_file(orig_path, f"Restore from trash: {orig_path}", trash_file["content"])
+    repo.delete_file(trash_file["path"], f"Removed from trash after restore: {trash_file['name']}", trash_file["sha"])
     clear_github_cache()
     return orig_path
-    
-# ---------------- 팝업 다이얼로그 (목차 이동 확인 / 메모 삭제 확인) ----------------
+
+# ---------------- 팝업 다이얼로그 ----------------
 @st.dialog("이동 확인")
 def confirm_move_dialog(target_label: str, major: str, mid: str = None, note_path: str = None):
     st.markdown(f"**{target_label}** 분류로 이동하시겠습니까?")
@@ -411,7 +413,10 @@ def load_memos():
 
 def save_memos(memos_list: list, sha: str = None):
     content = json.dumps(memos_list, ensure_ascii=False, indent=2)
-    save_note_to_github(MEMOS_JSON_PATH, content, sha, message="Update personal memos")
+    if sha:
+        repo.update_file(MEMOS_JSON_PATH, "Update personal memos", content, sha)
+    else:
+        repo.create_file(MEMOS_JSON_PATH, "Update personal memos", content)
 
 @st.dialog("메모 삭제 확인")
 def confirm_delete_memo_dialog(memo_idx: int, memo_title: str):
@@ -435,7 +440,7 @@ if "trash_cleaned_once" not in st.session_state:
     cleanup_expired_trash()
     st.session_state["trash_cleaned_once"] = True
 
-# ---------------- 좌측 사이드바: 개인 메모장 (목록 · 2열×10줄 스크롤 · × 삭제 확인) ----------------
+# ---------------- 좌측 사이드바: 개인 메모장 (2열×10줄 스크롤 · × 삭제 확인) ----------------
 with st.sidebar:
     st.markdown('<div class="sidebar-label">Personal Memo</div>', unsafe_allow_html=True)
 
@@ -632,10 +637,10 @@ def render_answer_sheet(major: str, mid: str, minor: str, md_text: str, keyword:
 
     st.markdown("</div>", unsafe_allow_html=True)
 
-# ---------------- 메인 UI (4개 탭) ----------------
+# ---------------- 메인 UI (캐시 1회 조회 후 4개 탭 공유) ----------------
 saved_files = list_saved_notes_cached()
 trash_files = list_trash_files_cached()
-trash_count = len(list_trash_files())
+trash_count = len(trash_files)
 
 tab_upload, tab_index, tab_vault, tab_trash = st.tabs([
     "자료 업로드",
@@ -644,7 +649,7 @@ tab_upload, tab_index, tab_vault, tab_trash = st.tabs([
     f"휴지통 ({trash_count})" if trash_count else "휴지통"
 ])
 
-# [탭 1] 업로드 및 누적 병합 (한 줄 1파일 · 최대 70자 · 20개 스크롤 · 체크 삭제)
+# [탭 1] 업로드 및 누적 병합
 with tab_upload:
     st.markdown("#### 서브노트 추가")
     st.caption("PDF, JPG, PNG 파일을 드래그 앤 드롭하면 아래 목록에 한 줄씩 추가됩니다. (대/중/소 3단계 자동 분류)")
@@ -780,17 +785,12 @@ with tab_index:
                             confirm_move_dialog(f"{maj} / {mid}", major=maj, mid=mid)
 
                         for min_name, n_path in notes_in_mid:
-                            if st.button(
-                                f"  - {min_name}",
-                                key=f"idx_min_{n_path}",
-                                use_container_width=True
-                            ):
+                            if st.button(f"  - {min_name}", key=f"idx_min_{n_path}", use_container_width=True):
                                 confirm_move_dialog(f"{maj} / {mid} / {min_name}", major=maj, mid=mid, note_path=n_path)
                     st.markdown("</div>", unsafe_allow_html=True)
 
 # [탭 3] 노트 보관함 (대·중·소 계층 선택 및 일괄 삭제 + 실제 답안지 테두리)
 with tab_vault:
-    
     if not saved_files:
         st.info("저장된 노트가 없습니다. 자료 업로드 탭에서 문서를 추가해 주세요.")
     else:
@@ -867,7 +867,7 @@ with tab_vault:
                     is_selected = (st.session_state["selected_note_path"] == f["path"])
                     if st.button(
                         minor_name,
-                        key=f"note_btn_{f["path"]}",
+                        key=f"note_btn_{f['path']}",
                         type="primary" if is_selected else "secondary",
                         use_container_width=True
                     ):
@@ -949,24 +949,24 @@ with tab_vault:
 # [탭 4] 휴지통 (7일 보관 · 자동 영구 삭제 · 원클릭 복구)
 with tab_trash:
     st.markdown("#### 휴지통 (삭제 후 7일 보관 · 경과 시 자동 영구 삭제)")
-    t_files = trash_files
 
-    if not t_files:
+    if not trash_files:
         st.info("휴지통이 비어 있습니다.")
     else:
         hc1, hc2 = st.columns([4, 1])
         with hc1:
-            st.caption(f"현재 보관 중인 삭제 노트: {len(t_files)}개")
+            st.caption(f"현재 보관 중인 삭제 노트: {len(trash_files)}개")
         with hc2:
             if st.button("휴지통 비우기", type="secondary", use_container_width=True):
-                for tf in t_files:
-                    repo.delete_file(tf["path"], f"Empty trash: {tf["name"]}", tf["sha"])
+                for tf in trash_files:
+                    repo.delete_file(tf["path"], f"Empty trash: {tf['name']}", tf["sha"])
+                clear_github_cache()
                 st.toast("휴지통을 모두 비웠습니다.")
                 st.rerun()
 
         st.markdown("---")
         now = datetime.now()
-        for tf in t_files:
+        for tf in trash_files:
             del_date, orig_path = decode_trash_info(tf["name"])
             orig_rel = orig_path.replace(f"{NOTES_FOLDER}/", "")
             if del_date:
@@ -979,13 +979,14 @@ with tab_trash:
             with tc1:
                 st.markdown(f"**{orig_rel}**  \n<span style='color:#6b7280; font-size:0.84rem;'>{meta_txt}</span>", unsafe_allow_html=True)
             with tc2:
-                if st.button("복구", key=f"restore_{tf["name"]}", type="primary", use_container_width=True):
+                if st.button("복구", key=f"restore_{tf['name']}", type="primary", use_container_width=True):
                     restored = restore_from_trash(tf)
                     st.toast(f"복구 완료: {restored}")
                     st.rerun()
             with tc3:
-                if st.button("영구 삭제", key=f"purge_{tf["name"]}", type="secondary", use_container_width=True):
-                    repo.delete_file(tf["path"], f"Permanent delete: {tf["name"]}", tf["sha"])
+                if st.button("영구 삭제", key=f"purge_{tf['name']}", type="secondary", use_container_width=True):
+                    repo.delete_file(tf["path"], f"Permanent delete: {tf['name']}", tf["sha"])
+                    clear_github_cache()
                     st.toast(f"영구 삭제 완료: {orig_rel}")
                     st.rerun()
             st.markdown("<hr style='margin: 0.4rem 0; border-top: 1px solid #f1f5f9;'>", unsafe_allow_html=True)
