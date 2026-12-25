@@ -237,7 +237,7 @@ with tab_vault:
                 height=500,
                 label_visibility="collapsed"
             )
-c1, c2, c3 = st.columns(3)
+            c1, c2, c3 = st.columns(3)
             with c1:
                 if st.button("💾 수정 저장", use_container_width=True):
                     save_note_to_github(
